@@ -20,6 +20,12 @@ BIN="$(dirname "$0")/../poc/target/aarch64-unknown-linux-gnu/release/beatpoc"
 [[ -f "$BIN" ]] || { echo "error: run scripts/cross-build.sh first" >&2; exit 1; }
 [[ -f "$ENV_FILE" ]] || { echo "error: missing $ENV_FILE (POC_TOKEN, POC_GUILD_ID, POC_VOICE_ID, POC_FILE)" >&2; exit 1; }
 
+# The systemd service runs the same binary and the same token; never overlap.
+if ssh "$HOST" "systemctl is-active --quiet tamaya" 2>/dev/null; then
+    echo "error: tamaya.service is running; stop it first (systemctl stop tamaya)" >&2
+    exit 1
+fi
+
 echo "==> copying binary"
 ssh "$HOST" "mkdir -p '$REMOTE_DIR'"
 scp -q "$BIN" "$HOST:$REMOTE_DIR/beatpoc"

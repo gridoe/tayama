@@ -80,9 +80,24 @@ PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH" \
 
 ## Run on the Pi
 
+The bot runs as a systemd service, so it comes back on boot and after a crash:
+
 ```bash
-../scripts/run-poc.sh 600     # copies binary + env, runs for 10 min
+../scripts/deploy.sh          # build, upload, restart, tail the log
 ```
+
+First install, on the Pi:
+
+```bash
+cp scripts/tamaya.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now tamaya
+journalctl -u tamaya -f
+```
+
+The unit reads `/opt/beatpoc/poc.env`, runs `/opt/beatpoc/beatpoc`, restarts
+after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
+`run-poc.sh`, which refuses to start while the service is active.
 
 `scripts/poc.env` holds `POC_TOKEN` and friends and is never committed.
 
