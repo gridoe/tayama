@@ -1,0 +1,1121 @@
+//! The pinned music panel.
+//!
+//! One message per guild, owned by the bot, edited in place. Every user message
+//! in the managed channel is deleted; the panel is the channel's only content.
+//! Rendering is a pure function of queue state, so the panel is continuously
+//! reconciled rather than having to be updated from every call site.
+
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
+use serenity::all::{
+    ButtonStyle, ChannelId, ChannelType, ComponentInteraction, ComponentInteractionDataKind,
+    Context, CreateActionRow, CreateAllowedMentions, CreateButton, CreateChannel, CreateEmbed,
+    CreateEmbedAuthor, CreateEmbedFooter, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
+    CreateSelectMenuOption, EditMessage, GetMessages, GuildId, Http, MessageId,
+    PermissionOverwrite, PermissionOverwriteType, Permissions, ReactionType,
+};
+use tokio::sync::Mutex as AsyncMutex;
+use tracing::{error, info, warn};
+
+use crate::queue::{self, Current, Queued};
+use crate::{actions, permissions, settings};
+
+// Apple system palette: one accent per state, nothing else is coloured.
+const ACCENT_PLAYING: u32 = 0xFA23_3B;
+const ACCENT_PAUSED: u32 = 0xFF9F_0A;
+const ACCENT_IDLE: u32 = 0x8E8E_93;
+
+const SEGMENTS: usize = 16;
+const FILLED: char = '━';
+const EMPTY: char = '─';
+
+/// How often the reconciler looks at every panel.
+const TICK: Duration = Duration::from_secs(2);
+/// Progress is rendered in 5 s steps, so a playing track edits about that often.
+const POSITION_QUANTUM: u64 = 5;
+/// Never edit the same message faster than this from the reconciler.
+const MIN_EDIT_GAP: Duration = Duration::from_secs(1);
+/// Action-driven edits may bypass the reconciler gap, but not this floor.
+const FORCE_GAP: Duration = Duration::from_millis(250);
+const FLASH_TTL: Duration = Duration::from_secs(8);
+
+const QUEUE_SHOWN: usize = 5;
+const QUEUE_MENU: usize = 25;
+const PURGE_LIMIT: usize = 200;
+
+static HTTP: OnceLock<Arc<Http>> = OnceLock::new();
+static IDENTITY: OnceLock<Identity> = OnceLock::new();
+static PANELS: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
+static FLASHES: LazyLock<DashMap<GuildId, Flash>> = LazyLock::new(DashMap::new);
+static TICKER: OnceLock<()> = OnceLock::new();
+
+struct Identity {
+    name: String,
+    avatar: Option<String>,
+}
+
+struct Panel {
+    channel: ChannelId,
+    inner: AsyncMutex<PanelInner>,
+}
+
+struct PanelInner {
+    message: MessageId,
+    last_payload: Option<String>,
+    last_edit: Instant,
+    broken: bool,
+}
+
+#[derive(Clone)]
+struct Flash {
+    ok: bool,
+    text: String,
+    until: Instant,
+}
+
+struct View {
+    current: Option<Current>,
+    position: Duration,
+    paused: bool,
+    looping: bool,
+    autoplay: bool,
+    queue: Vec<Queued>,
+    queue_len: usize,
+    flash: Option<Flash>,
+}
+
+/// Called once on ready, before panels are registered.
+pub fn init(http: Arc<Http>, name: String, avatar: Option<String>) {
+    let _ = HTTP.set(http);
+    let _ = IDENTITY.set(Identity { name, avatar });
+}
+
+fn http() -> Option<Arc<Http>> {
+    HTTP.get().cloned()
+}
+
+fn bot_name() -> &'static str {
+    IDENTITY
+        .get()
+        .map_or("Tamaya", |identity| identity.name.as_str())
+}
+
+fn bot_avatar() -> Option<String> {
+    IDENTITY
+        .get()
+        .and_then(|identity| identity.avatar.clone())
+}
+
+/// Register the deployed panel of a guild and keep it up to date.
+fn register(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Arc<Panel> {
+    let panel = Arc::new(Panel {
+        channel,
+        inner: AsyncMutex::new(PanelInner {
+            message,
+            last_payload: None,
+            last_edit: Instant::now()
+                .checked_sub(MIN_EDIT_GAP)
+                .unwrap_or_else(Instant::now),
+            broken: false,
+        }),
+    });
+    PANELS.insert(guild_id, Arc::clone(&panel));
+    panel
+}
+
+pub fn has_panel(guild_id: GuildId) -> bool {
+    PANELS.contains_key(&guild_id)
+}
+
+pub fn panel_channel(guild_id: GuildId) -> Option<ChannelId> {
+    PANELS.get(&guild_id).map(|panel| panel.channel)
+}
+
+pub async fn is_panel_message(guild_id: GuildId, message_id: MessageId) -> bool {
+    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
+        return false;
+    };
+    let inner = panel.inner.lock().await;
+    inner.message == message_id
+}
+
+/// Throttled refresh, used by the reconciler.
+pub async fn refresh(guild_id: GuildId) {
+    refresh_inner(guild_id, false).await;
+}
+
+/// Refresh requested by an action: it may bypass the reconciler gap, so a
+/// button click is visible immediately, but still waits out a short floor.
+pub async fn refresh_now(guild_id: GuildId) {
+    refresh_inner(guild_id, true).await;
+}
+
+async fn refresh_inner(guild_id: GuildId, force: bool) {
+    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
+        return;
+    };
+    let Some(http) = http() else { return };
+
+    let mut inner = panel.inner.lock().await;
+    if inner.broken {
+        return;
+    }
+    let elapsed = inner.last_edit.elapsed();
+    if !force && elapsed < MIN_EDIT_GAP {
+        return;
+    }
+    if force && elapsed < FORCE_GAP {
+        tokio::time::sleep(FORCE_GAP - elapsed).await;
+    }
+    inner.last_edit = Instant::now();
+
+    let (embed, components) = render(&view(guild_id).await);
+    let payload = payload_key(&embed, &components);
+    if inner.last_payload.as_deref() == Some(payload.as_str()) {
+        return;
+    }
+
+    let builder = EditMessage::new()
+        .embed(embed)
+        .components(components)
+        .allowed_mentions(CreateAllowedMentions::new());
+    match panel
+        .channel
+        .edit_message(&http, inner.message, builder)
+        .await
+    {
+        Ok(_) => inner.last_payload = Some(payload),
+        Err(err) => {
+            // The panel may have been deleted: only re-post once we know the
+            // message is really gone, so a transient API error cannot duplicate it.
+            warn!(%guild_id, error = %err, "panel edit failed");
+            if panel.channel.message(&http, inner.message).await.is_err() {
+                drop(inner);
+                repost(guild_id).await;
+            }
+        }
+    }
+}
+
+/// Post a fresh panel message (the previous one is gone or unreadable).
+pub async fn repost(guild_id: GuildId) {
+    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
+        return;
+    };
+    let Some(http) = http() else { return };
+
+    let mut inner = panel.inner.lock().await;
+    let (embed, components) = render(&view(guild_id).await);
+    let builder = CreateMessage::new()
+        .embed(embed)
+        .components(components)
+        .allowed_mentions(CreateAllowedMentions::new());
+    match panel.channel.send_message(&http, builder).await {
+        Ok(message) => {
+            let _ = message.pin(&http).await;
+            inner.message = message.id;
+            inner.last_payload = None;
+            inner.last_edit = Instant::now();
+            inner.broken = false;
+            if let Err(err) = settings::set_panel(guild_id, panel.channel, message.id).await {
+                error!(%guild_id, %err, "could not persist the re-posted panel id");
+            }
+            info!(%guild_id, message = %message.id, "posted the music panel");
+        }
+        Err(err) => {
+            inner.broken = true;
+            error!(%guild_id, error = %err, "could not post the music panel");
+        }
+    }
+}
+
+/// The managed channel was deleted: stop tracking its panel.
+pub async fn forget_channel(guild_id: GuildId, channel: ChannelId) {
+    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
+        return;
+    };
+    if panel.channel != channel {
+        return;
+    }
+    PANELS.remove(&guild_id);
+    if let Err(err) = settings::clear_panel(guild_id).await {
+        error!(%guild_id, %err, "could not clear the panel setting");
+    }
+    info!(%guild_id, %channel, "managed channel deleted");
+}
+
+/// Set or replace the message that the next render should mention.
+pub fn flash(guild_id: GuildId, ok: bool, text: impl Into<String>) {
+    let text = truncate(text.into().trim().trim_end_matches('.'), 90);
+    if text.is_empty() {
+        return;
+    }
+    FLASHES.insert(
+        guild_id,
+        Flash {
+            ok,
+            text,
+            until: Instant::now() + FLASH_TTL,
+        },
+    );
+}
+
+fn live_flash(guild_id: GuildId) -> Option<Flash> {
+    let flash = {
+        let entry = FLASHES.get(&guild_id)?;
+        entry.clone()
+    };
+    if flash.until <= Instant::now() {
+        FLASHES.remove(&guild_id);
+        return None;
+    }
+    Some(flash)
+}
+
+/// Create (or adopt) the channel, post and pin the panel, persist everything.
+pub async fn setup(
+    ctx: &Context,
+    guild_id: GuildId,
+    channel: Option<ChannelId>,
+    voice: Option<ChannelId>,
+    name: Option<String>,
+) -> Result<String, String> {
+    let existing = settings::panel(guild_id).await;
+    let previous_voice = settings::voice_channel(guild_id).await;
+
+    let (channel_id, created) = match channel {
+        Some(id) => {
+            match channel_kind(ctx, guild_id, id) {
+                Some(ChannelType::Text) => {}
+                Some(_) => return Err("Pick a text channel.".to_owned()),
+                None => return Err("I cannot see that channel.".to_owned()),
+            }
+            (id, false)
+        }
+        None => match existing {
+            Some((id, _)) if channel_kind(ctx, guild_id, id).is_some() => (id, false),
+            _ => (create_managed_channel(ctx, guild_id, name).await?, true),
+        },
+    };
+
+    if let Some((old_channel, old_message)) = existing
+        && old_channel != channel_id
+    {
+        let _ = old_channel.delete_message(&ctx.http, old_message).await;
+    }
+
+    let reusable = match existing {
+        Some((old_channel, old_message)) if old_channel == channel_id => {
+            channel_id.message(&ctx.http, old_message).await.ok()
+        }
+        _ => None,
+    };
+
+    let (message, payload) = match reusable {
+        Some(message) => {
+            if !message.pinned {
+                let _ = message.pin(&ctx.http).await;
+            }
+            (message, None)
+        }
+        None => {
+            let (embed, components) = render(&view(guild_id).await);
+            let payload = payload_key(&embed, &components);
+            let message = channel_id
+                .send_message(
+                    &ctx.http,
+                    CreateMessage::new()
+                        .embed(embed)
+                        .components(components)
+                        .allowed_mentions(CreateAllowedMentions::new()),
+                )
+                .await
+                .map_err(|err| format!("could not post the panel: {err}"))?;
+            let _ = message.pin(&ctx.http).await;
+            (message, Some(payload))
+        }
+    };
+
+    settings::set_setup(guild_id, channel_id, message.id)
+        .await
+        .map_err(|err| format!("could not save the setup: {err}"))?;
+    if let Some(voice) = voice {
+        settings::set_voice_channel(guild_id, Some(voice))
+            .await
+            .map_err(|err| format!("could not save the voice channel: {err}"))?;
+        let changed = previous_voice != Some(voice);
+        if let Some(songbird) = songbird::get(ctx).await
+            && (songbird.get(guild_id).is_none() || changed)
+            && let Err(err) = songbird.join(guild_id, voice).await
+        {
+            warn!(%guild_id, %voice, error = %err, "could not join the configured voice channel");
+        }
+    }
+
+    let panel = register(guild_id, channel_id, message.id);
+    if let Some(payload) = payload {
+        let mut inner = panel.inner.lock().await;
+        inner.last_payload = Some(payload);
+        inner.last_edit = Instant::now();
+    } else {
+        drop(panel);
+        refresh_now(guild_id).await;
+    }
+
+    if !created {
+        // Adopted channels may have history; the panel is the only thing kept.
+        let http = ctx.http.clone();
+        let keep = message.id;
+        tokio::spawn(async move { purge(http, channel_id, keep).await });
+    }
+
+    Ok(format!("Music is ready in <#{channel_id}>."))
+}
+
+async fn create_managed_channel(
+    ctx: &Context,
+    guild_id: GuildId,
+    name: Option<String>,
+) -> Result<ChannelId, String> {
+    let bot = { ctx.cache.current_user().id };
+    let name = sanitize_name(name.as_deref().unwrap_or("music"));
+
+    let allow_everyone = Permissions::VIEW_CHANNEL
+        | Permissions::SEND_MESSAGES
+        | Permissions::READ_MESSAGE_HISTORY;
+    let deny_everyone = Permissions::ADD_REACTIONS
+        | Permissions::ATTACH_FILES
+        | Permissions::EMBED_LINKS
+        | Permissions::MENTION_EVERYONE
+        | Permissions::SEND_TTS_MESSAGES
+        | Permissions::CREATE_PUBLIC_THREADS
+        | Permissions::CREATE_PRIVATE_THREADS
+        | Permissions::SEND_MESSAGES_IN_THREADS
+        | Permissions::USE_EXTERNAL_EMOJIS
+        | Permissions::USE_EXTERNAL_STICKERS
+        | Permissions::CREATE_INSTANT_INVITE;
+    let allow_bot = Permissions::VIEW_CHANNEL
+        | Permissions::SEND_MESSAGES
+        | Permissions::EMBED_LINKS
+        | Permissions::MANAGE_MESSAGES
+        | Permissions::READ_MESSAGE_HISTORY;
+
+    let builder = CreateChannel::new(name)
+        .kind(ChannelType::Text)
+        .topic("Type a song name — requests are cleaned up automatically.")
+        .permissions(vec![
+            PermissionOverwrite {
+                allow: allow_everyone,
+                deny: deny_everyone,
+                kind: PermissionOverwriteType::Role(guild_id.everyone_role()),
+            },
+            PermissionOverwrite {
+                allow: allow_bot,
+                deny: Permissions::empty(),
+                kind: PermissionOverwriteType::Member(bot),
+            },
+        ]);
+
+    let channel = guild_id
+        .create_channel(&ctx.http, builder)
+        .await
+        .map_err(|err| format!("could not create the channel: {err}"))?;
+    info!(%guild_id, channel = %channel.id, "created the managed music channel");
+    Ok(channel.id)
+}
+
+fn channel_kind(ctx: &Context, guild_id: GuildId, channel_id: ChannelId) -> Option<ChannelType> {
+    let guild = ctx.cache.guild(guild_id)?;
+    guild.channels.get(&channel_id).map(|channel| channel.kind)
+}
+
+fn sanitize_name(raw: &str) -> String {
+    let mut out = String::new();
+    for character in raw.chars() {
+        if character.is_ascii_alphanumeric() {
+            out.push(character.to_ascii_lowercase());
+        } else if matches!(character, ' ' | '-' | '_') && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-');
+    if out.is_empty() {
+        "music".to_owned()
+    } else {
+        out.chars().take(90).collect()
+    }
+}
+
+/// Remove everything except the panel from an adopted channel.
+async fn purge(http: Arc<Http>, channel: ChannelId, keep: MessageId) {
+    let mut before: Option<MessageId> = None;
+    let mut removed = 0_usize;
+    while removed < PURGE_LIMIT {
+        let mut builder = GetMessages::new().limit(100);
+        if let Some(id) = before {
+            builder = builder.before(id);
+        }
+        let messages = match channel.messages(&http, builder).await {
+            Ok(messages) => messages,
+            Err(err) => {
+                warn!(%channel, error = %err, "could not list old messages");
+                return;
+            }
+        };
+        if messages.is_empty() {
+            break;
+        }
+        before = messages.last().map(|message| message.id);
+        for message in messages {
+            if message.id == keep {
+                continue;
+            }
+            if message.delete(&http).await.is_ok() {
+                removed += 1;
+            }
+            if removed >= PURGE_LIMIT {
+                break;
+            }
+        }
+        if before.is_none() {
+            break;
+        }
+    }
+    info!(%channel, removed, "cleared messages from the managed channel");
+}
+
+async fn verify(guild_id: GuildId) {
+    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
+        return;
+    };
+    let Some(http) = http() else { return };
+
+    let inner = panel.inner.lock().await;
+    match panel.channel.message(&http, inner.message).await {
+        Ok(message) => {
+            if !message.pinned {
+                let _ = message.pin(&http).await;
+            }
+        }
+        Err(_) => {
+            drop(inner);
+            repost(guild_id).await;
+        }
+    }
+}
+
+/// Restore panels and voice connections after a restart, then start the ticker.
+pub async fn restore(ctx: &Context) {
+    let (name, avatar) = {
+        let user = ctx.cache.current_user();
+        (
+            user.name.clone(),
+            user.avatar_url()
+                .or_else(|| Some(user.default_avatar_url())),
+        )
+    };
+    init(ctx.http.clone(), name, avatar);
+
+    for (guild_id, channel, message) in settings::panels().await {
+        register(guild_id, channel, message);
+        tokio::spawn(async move { verify(guild_id).await });
+    }
+
+    for (guild_id, voice) in settings::voice_channels().await {
+        let Some(songbird) = songbird::get(ctx).await else {
+            break;
+        };
+        if songbird.get(guild_id).is_some() {
+            continue;
+        }
+        match songbird.join(guild_id, voice).await {
+            Ok(_) => info!(%guild_id, %voice, "rejoined the configured voice channel"),
+            Err(err) => warn!(%guild_id, %voice, error = %err, "could not rejoin the voice channel"),
+        }
+    }
+
+    start_ticker();
+}
+
+fn start_ticker() {
+    if TICKER.set(()).is_err() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(TICK);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let guilds: Vec<GuildId> = PANELS.iter().map(|panel| *panel.key()).collect();
+            for guild_id in guilds {
+                refresh(guild_id).await;
+            }
+        }
+    });
+}
+
+async fn view(guild_id: GuildId) -> View {
+    let snapshot = queue::snapshot(guild_id).await;
+    View {
+        current: snapshot.current,
+        // Quantised so the payload only changes when the clock visibly moves.
+        position: Duration::from_secs(snapshot.position.as_secs() / POSITION_QUANTUM * POSITION_QUANTUM),
+        paused: snapshot.paused,
+        looping: snapshot.looping,
+        autoplay: snapshot.autoplay,
+        queue: snapshot.queue,
+        queue_len: snapshot.queue_len,
+        flash: live_flash(guild_id),
+    }
+}
+
+/// A stable key for "did anything visible change?".
+fn payload_key(embed: &CreateEmbed, components: &[CreateActionRow]) -> String {
+    serde_json::to_string(&(embed, components)).unwrap_or_default()
+}
+
+fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
+    let idle = view.current.is_none();
+    let paused = view.paused;
+    let accent = if idle {
+        ACCENT_IDLE
+    } else if paused {
+        ACCENT_PAUSED
+    } else {
+        ACCENT_PLAYING
+    };
+
+    let mut description = String::new();
+    match &view.current {
+        Some(current) => {
+            if let Some(artist) = current
+                .artist
+                .as_deref()
+                .map(str::trim)
+                .filter(|artist| !artist.is_empty())
+            {
+                description.push_str(&format!("**{}**\n\n", truncate(artist, 70)));
+            }
+            if let Some(duration) = current.duration {
+                description.push_str(&bar(view.position, duration));
+                description.push('\n');
+            }
+            let mut meta = vec![queue::format_clock(view.position)];
+            if let Some(duration) = current.duration {
+                meta.push(queue::format_clock(duration));
+            }
+            if let Some(requester) = &current.requester {
+                meta.push(format!("@{}", truncate(&requester.name, 20)));
+            }
+            description.push_str(&format!("-# {}", meta.join(" · ")));
+        }
+        None => description.push_str("Type a song name to add it to the queue."),
+    }
+    if let Some(flash) = &view.flash {
+        description.push_str("\n\n-# ");
+        description.push(if flash.ok { '✓' } else { '✕' });
+        description.push(' ');
+        description.push_str(&flash.text);
+    }
+
+    let mut embed = CreateEmbed::new().color(accent).description(description);
+    match &view.current {
+        Some(current) => {
+            embed = embed
+                .author(CreateEmbedAuthor::new(if paused {
+                    "♪  Paused"
+                } else {
+                    "♪  Now Playing"
+                }))
+                .title(truncate(&current.title, 80));
+            if let Some(video_id) = &current.video_id {
+                embed = embed
+                    .url(format!("https://music.youtube.com/watch?v={video_id}"))
+                    .thumbnail(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
+            }
+        }
+        None => {
+            embed = embed
+                .author(CreateEmbedAuthor::new("♪  Tamaya"))
+                .title("Nothing Playing");
+        }
+    }
+
+    let mut footer = String::from(bot_name());
+    if !idle {
+        footer.push_str(if view.looping { " · Loop on" } else { " · Loop off" });
+    }
+    let mut footer_builder = CreateEmbedFooter::new(footer);
+    if let Some(avatar) = bot_avatar() {
+        footer_builder = footer_builder.icon_url(avatar);
+    }
+    embed = embed.footer(footer_builder);
+
+    if !view.queue.is_empty() {
+        let mut value = String::new();
+        for (index, item) in view.queue.iter().take(QUEUE_SHOWN).enumerate() {
+            match item.duration {
+                Some(duration) => value.push_str(&format!(
+                    "{}. {} · {}\n",
+                    index + 1,
+                    truncate(&item.title, 50),
+                    queue::format_clock(duration)
+                )),
+                None => value.push_str(&format!(
+                    "{}. {}\n",
+                    index + 1,
+                    truncate(&item.title, 50)
+                )),
+            }
+        }
+        if view.queue_len > QUEUE_SHOWN {
+            value.push_str(&format!("-# …and {} more", view.queue_len - QUEUE_SHOWN));
+        }
+        embed = embed.field(
+            format!("Up Next · {}", view.queue_len),
+            value.trim_end(),
+            false,
+        );
+    }
+
+    (embed, components(view))
+}
+
+fn components(view: &View) -> Vec<CreateActionRow> {
+    let idle = view.current.is_none();
+    let (toggle_emoji, toggle_style) = if view.paused {
+        ("▶️", ButtonStyle::Success)
+    } else {
+        ("⏸️", ButtonStyle::Secondary)
+    };
+    let mode = |on: bool| {
+        if on {
+            ButtonStyle::Primary
+        } else {
+            ButtonStyle::Secondary
+        }
+    };
+
+    let mut rows = vec![
+        CreateActionRow::Buttons(vec![
+            button("panel:prev", "⏮️", ButtonStyle::Secondary, idle),
+            button("panel:toggle", toggle_emoji, toggle_style, idle),
+            button("panel:next", "⏭️", ButtonStyle::Secondary, idle),
+        ]),
+        CreateActionRow::Buttons(vec![
+            button("panel:loop", "🔁", mode(view.looping), idle),
+            // A setting, not a transport control: usable even when idle.
+            button("panel:autoplay", "♾️", mode(view.autoplay), false),
+            button("panel:stop", "⏹️", ButtonStyle::Danger, idle),
+        ]),
+    ];
+
+    if !idle && view.queue_len > 1 {
+        let options = view
+            .queue
+            .iter()
+            .take(QUEUE_MENU)
+            .enumerate()
+            .map(|(index, item)| {
+                let mut option = CreateSelectMenuOption::new(
+                    truncate(&format!("{}. {}", index + 1, item.title), 90),
+                    index.to_string(),
+                );
+                if let Some(duration) = item.duration {
+                    option = option.description(queue::format_clock(duration));
+                }
+                option
+            })
+            .collect();
+        rows.push(CreateActionRow::SelectMenu(
+            CreateSelectMenu::new("panel:jump", CreateSelectMenuKind::String { options })
+                .placeholder("Jump to a track"),
+        ));
+    }
+
+    rows
+}
+
+fn button(id: &str, emoji: &str, style: ButtonStyle, disabled: bool) -> CreateButton {
+    CreateButton::new(id)
+        .style(style)
+        .emoji(ReactionType::Unicode(emoji.to_owned()))
+        .disabled(disabled)
+}
+
+fn bar(position: Duration, duration: Duration) -> String {
+    let total = duration.as_secs().max(1);
+    let played = position.as_secs().min(total);
+    let filled = ((played as f64 / total as f64) * SEGMENTS as f64).round() as usize;
+    let filled = filled.min(SEGMENTS);
+    let mut out = String::with_capacity(SEGMENTS * 3);
+    for index in 0..SEGMENTS {
+        out.push(if index < filled { FILLED } else { EMPTY });
+    }
+    out
+}
+
+/// Trim to `limit` characters on a word boundary, adding an ellipsis.
+fn truncate(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    if let Some(cut) = out.rfind(' ')
+        && cut > limit / 2
+    {
+        out.truncate(cut);
+    }
+    out.push('…');
+    out
+}
+
+enum Action {
+    Prev,
+    Toggle,
+    Next,
+    Loop,
+    Autoplay,
+    Stop,
+    Jump(usize),
+}
+
+fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Action> {
+    match custom_id {
+        "panel:prev" => Some(Action::Prev),
+        "panel:toggle" => Some(Action::Toggle),
+        "panel:next" => Some(Action::Next),
+        "panel:loop" => Some(Action::Loop),
+        "panel:autoplay" => Some(Action::Autoplay),
+        "panel:stop" => Some(Action::Stop),
+        "panel:jump" => match kind {
+            ComponentInteractionDataKind::StringSelect { values } => {
+                values.first()?.parse::<usize>().ok().map(Action::Jump)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
+    match action {
+        Action::Prev => match queue::back(guild_id).await {
+            Some(title) => Ok(format!("Playing previous · {title}")),
+            None => Err("There is nothing to go back to.".to_owned()),
+        },
+        Action::Toggle => {
+            let snapshot = queue::snapshot(guild_id).await;
+            if snapshot.current.is_none() {
+                return Err("Nothing is playing.".to_owned());
+            }
+            if snapshot.paused {
+                actions::resume(guild_id).await.map(|_| "Resumed".to_owned())
+            } else {
+                actions::pause(guild_id).await.map(|_| "Paused".to_owned())
+            }
+        }
+        Action::Next => actions::skip(guild_id).await.map(|_| "Skipped".to_owned()),
+        Action::Loop => queue::toggle_loop(guild_id).await.map(|looping| {
+            if looping {
+                "Loop on".to_owned()
+            } else {
+                "Loop off".to_owned()
+            }
+        }),
+        Action::Autoplay => {
+            let autoplay = queue::toggle_autoplay(guild_id).await;
+            Ok(if autoplay {
+                "Autoplay on"
+            } else {
+                "Autoplay off"
+            }
+            .to_owned())
+        }
+        Action::Stop => actions::stop(guild_id).await.map(|_| "Stopped".to_owned()),
+        Action::Jump(index) => queue::jump(guild_id, index).await,
+    }
+}
+
+/// Handle a click on any panel control.
+pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
+    let Some(guild_id) = component.guild_id else {
+        return;
+    };
+    if component.defer(&ctx.http).await.is_err() {
+        return;
+    }
+
+    if !permissions::allowed_member(component.member.as_ref()) {
+        flash(
+            guild_id,
+            false,
+            "You don't have permission to use this bot.",
+        );
+        refresh(guild_id).await;
+        return;
+    }
+
+    let Some(action) = action_for(&component.data.custom_id, &component.data.kind) else {
+        return;
+    };
+    match execute(guild_id, action).await {
+        Ok(text) => flash(guild_id, true, text),
+        Err(text) => flash(guild_id, false, text),
+    }
+    refresh_now(guild_id).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{
+        ACCENT_IDLE, ACCENT_PAUSED, ACCENT_PLAYING, FILLED, SEGMENTS, View, action_for, bar, render,
+    };
+    use crate::queue::{Current, Queued, RequestedBy, Source};
+    use serenity::all::{ComponentInteractionDataKind, UserId};
+
+    fn current(video_id: Option<&str>) -> Current {
+        Current {
+            title: "Hana ni Natte".to_owned(),
+            artist: Some("Ryokuoushoku Shakai".to_owned()),
+            duration: Some(Duration::from_secs(224)),
+            requester: Some(RequestedBy {
+                id: UserId::new(1),
+                name: "iv".to_owned(),
+            }),
+            video_id: video_id.map(str::to_owned),
+        }
+    }
+
+    fn sample(current: Option<Current>, paused: bool) -> View {
+        View {
+            current,
+            position: Duration::from_secs(80),
+            paused,
+            looping: false,
+            autoplay: false,
+            queue: Vec::new(),
+            queue_len: 0,
+            flash: None,
+        }
+    }
+
+    fn embed_json(view: &View) -> serde_json::Value {
+        let (embed, _) = render(view);
+        serde_json::to_value(&embed).expect("embed serialises")
+    }
+
+    fn rows_json(view: &View) -> serde_json::Value {
+        let (_, rows) = render(view);
+        serde_json::to_value(&rows).expect("components serialise")
+    }
+
+    #[test]
+    fn bar_fills_proportionally_and_never_overflows() {
+        let text = bar(Duration::ZERO, Duration::from_secs(100));
+        assert_eq!(text.chars().count(), SEGMENTS);
+        assert_eq!(text.chars().filter(|c| *c == FILLED).count(), 0);
+
+        let text = bar(Duration::from_secs(50), Duration::from_secs(100));
+        assert_eq!(text.chars().filter(|c| *c == FILLED).count(), SEGMENTS / 2);
+
+        let text = bar(Duration::from_secs(120), Duration::from_secs(100));
+        assert_eq!(text.chars().filter(|c| *c == FILLED).count(), SEGMENTS);
+    }
+
+    #[test]
+    fn idle_panel_is_grey_and_only_has_buttons() {
+        let view = sample(None, false);
+        let embed = embed_json(&view);
+        assert_eq!(embed["color"], serde_json::json!(ACCENT_IDLE));
+        assert_eq!(embed["title"], "Nothing Playing");
+        assert!(embed.get("fields").is_none());
+
+        let rows = rows_json(&view);
+        assert_eq!(rows.as_array().map(Vec::len), Some(2));
+        let transport = rows[0]["components"].as_array().expect("transport");
+        assert_eq!(transport.len(), 3);
+        // Idle dims the controls instead of hiding them, so the card never reflows.
+        assert!(transport.iter().all(|button| button["disabled"] == true));
+        let modes = rows[1]["components"].as_array().expect("modes");
+        assert_eq!(modes.len(), 3);
+        // Autoplay is a setting and stays usable while idle.
+        assert_eq!(modes[1]["custom_id"], "panel:autoplay");
+        assert_eq!(modes[1]["disabled"], false);
+    }
+
+    #[test]
+    fn playing_and_paused_use_their_accents() {
+        let playing = sample(Some(current(None)), false);
+        assert_eq!(embed_json(&playing)["color"], serde_json::json!(ACCENT_PLAYING));
+        // Two button rows; no jump menu with an empty queue.
+        assert_eq!(rows_json(&playing).as_array().map(Vec::len), Some(2));
+
+        let paused = sample(Some(current(None)), true);
+        assert_eq!(embed_json(&paused)["color"], serde_json::json!(ACCENT_PAUSED));
+        let rows = rows_json(&paused);
+        // Resume is the one green (Success, 3) button in the whole UI.
+        assert_eq!(rows[0]["components"][1]["style"], serde_json::json!(3));
+        assert_eq!(
+            rows[0]["components"][1]["emoji"]["name"],
+            serde_json::json!("▶️")
+        );
+    }
+
+    #[test]
+    fn description_carries_artist_bar_and_requester() {
+        let view = sample(Some(current(Some("abc"))), false);
+        let embed = embed_json(&view);
+        let description = embed["description"].as_str().expect("description");
+        assert!(description.contains("**Ryokuoushoku Shakai**"));
+        assert!(description.contains(FILLED));
+        assert!(description.contains("-# 1:20 · 3:44 · @iv"));
+        assert_eq!(embed["title"], "Hana ni Natte");
+        assert!(
+            embed["url"].as_str().unwrap_or_default().contains("abc"),
+            "the title links to the track"
+        );
+        assert_eq!(embed["footer"]["text"], "Tamaya · Loop off");
+    }
+
+    #[test]
+    fn unknown_duration_shows_no_bar_and_no_total() {
+        let mut track = current(Some("abc"));
+        track.duration = None;
+        let view = sample(Some(track), false);
+        let description = embed_json(&view)["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(!description.contains(FILLED));
+        assert!(description.contains("-# 1:20 · @iv"));
+    }
+
+    #[test]
+    fn up_next_is_capped_and_counted() {
+        let mut view = sample(Some(current(None)), false);
+        view.queue = (0..8)
+            .map(|index| Queued {
+                source: Source::Youtube("id".to_owned()),
+                title: format!("Track {index}"),
+                artist: None,
+                duration: Some(Duration::from_secs(120)),
+                requester: None,
+            })
+            .collect();
+        view.queue_len = 8;
+        let embed = embed_json(&view);
+        let field = &embed["fields"][0];
+        assert_eq!(field["name"], "Up Next · 8");
+        let value = field["value"].as_str().expect("field value");
+        assert_eq!(value.lines().count(), 6); // five tracks + "and 3 more"
+        assert!(value.contains("…and 3 more"));
+
+        // A queue worth jumping into gets its own menu.
+        assert_eq!(rows_json(&view).as_array().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn flash_is_a_subtext_line_inside_the_panel() {
+        let mut view = sample(None, false);
+        view.flash = Some(super::Flash {
+            ok: true,
+            text: "Added to queue · Hana ni Natte".to_owned(),
+            until: std::time::Instant::now() + Duration::from_secs(5),
+        });
+        let description = embed_json(&view)["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(description.contains("-# ✓ Added to queue · Hana ni Natte"));
+        assert!(description.starts_with("Type a song name"));
+    }
+
+    #[test]
+    fn titles_are_trimmed_on_a_word_boundary() {
+        let title = "a very long title ".repeat(20);
+        let short = super::truncate(&title, 40);
+        assert!(short.chars().count() <= 40);
+        assert!(short.ends_with('…'));
+        assert_eq!(super::truncate("short", 40), "short");
+    }
+
+    #[test]
+    fn channel_names_are_sanitised() {
+        assert_eq!(super::sanitize_name("Music Requests"), "music-requests");
+        assert_eq!(super::sanitize_name("  ᛕ  "), "music");
+        assert_eq!(super::sanitize_name("a__b"), "a-b");
+    }
+
+    fn action_kind(custom_id: &str, value: &str) -> Option<super::Action> {
+        action_for(
+            custom_id,
+            &ComponentInteractionDataKind::StringSelect {
+                values: vec![value.to_owned()],
+            },
+        )
+    }
+
+    #[test]
+    #[ignore = "prints a human-readable preview of the three panel states"]
+    fn preview() {
+        let cases = [
+            ("idle", sample(None, false)),
+            (
+                "playing",
+                sample(Some(current(Some("dQw4w9WgXcQ"))), false),
+            ),
+            ("paused", sample(Some(current(Some("dQw4w9WgXcQ"))), true)),
+        ];
+        for (label, view) in cases {
+            let (embed, rows) = render(&view);
+            let embed = serde_json::to_value(&embed).expect("embed");
+            println!("\n=== {label} ===");
+            println!("author:      {}", embed["author"]["name"].as_str().unwrap_or(""));
+            println!("title:       {}", embed["title"].as_str().unwrap_or(""));
+            println!("description:");
+            println!("{}", embed["description"].as_str().unwrap_or(""));
+            if let Some(fields) = embed["fields"].as_array() {
+                for field in fields {
+                    println!("field `{}`:", field["name"].as_str().unwrap_or(""));
+                    println!("{}", field["value"].as_str().unwrap_or(""));
+                }
+            }
+            println!("footer:      {}", embed["footer"]["text"].as_str().unwrap_or(""));
+            let rows = serde_json::to_value(&rows).expect("components");
+            println!("components:  {rows}");
+        }
+    }
+
+    #[test]
+    fn jump_and_autoplay_actions_parse() {
+        assert!(matches!(
+            action_kind("panel:jump", "3"),
+            Some(super::Action::Jump(3))
+        ));
+        assert!(matches!(
+            action_kind("panel:autoplay", "0"),
+            Some(super::Action::Autoplay)
+        ));
+        assert!(action_kind("panel:jump", "loud").is_none());
+        assert!(action_kind("panel:nonsense", "1").is_none());
+    }
+
+    #[test]
+    fn autoplay_lights_up_the_infinity_button() {
+        let mut view = sample(Some(current(None)), false);
+        view.autoplay = true;
+        let rows = rows_json(&view);
+        // Primary (1) when enabled, Secondary (2) when off.
+        assert_eq!(rows[1]["components"][1]["style"], serde_json::json!(1));
+        assert_eq!(
+            rows[1]["components"][1]["emoji"]["name"],
+            serde_json::json!("♾️")
+        );
+    }
+}

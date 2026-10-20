@@ -1,0 +1,709 @@
+//! A small Discord music bot: gateway, voice, a queue, YouTube Music search and
+//! playback, text-channel requests, and one pinned panel per managed channel.
+//! Playback is resolved through the VISIONOS player endpoint and re-served by a
+//! local range proxy.
+
+mod actions;
+mod panel;
+mod permissions;
+mod proxy;
+mod queue;
+mod resolve;
+mod search;
+mod settings;
+mod stats;
+
+use std::env;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
+use serenity::all::{
+    ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, Context,
+    CreateCommand, CreateCommandOption, EditInteractionResponse, EventHandler, GatewayIntents,
+    GuildChannel, GuildId, Interaction, Message, MessageId, PartialChannel, Permissions, Ready,
+    ResolvedValue, UserId,
+};
+use songbird::SerenityInit;
+use tracing::{error, info, warn};
+
+use crate::queue::RequestedBy;
+
+/// Per-user cooldown for text-channel requests.
+static COOLDOWN: LazyLock<DashMap<UserId, Instant>> = LazyLock::new(DashMap::new);
+const COOLDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn text_requests_enabled() -> bool {
+    env::var("ENABLE_TEXT_REQUESTS")
+        .map(|value| value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+struct Handler;
+
+#[serenity::async_trait]
+impl EventHandler for Handler {
+    async fn ready(&self, ctx: Context, ready: Ready) {
+        info!("connected as {}", ready.user.name);
+
+        let commands = commands();
+        match env::var("POC_GUILD_ID").ok().and_then(|g| g.parse::<u64>().ok()) {
+            Some(raw) => {
+                let guild_id = GuildId::new(raw);
+                match guild_id.set_commands(&ctx.http, commands).await {
+                    Ok(cmds) => info!(count = cmds.len(), "registered guild commands"),
+                    Err(err) => error!("guild command registration failed: {err}"),
+                }
+            }
+            None => match Command::set_global_commands(&ctx.http, commands).await {
+                Ok(cmds) => info!(count = cmds.len(), "registered global commands"),
+                Err(err) => error!("global command registration failed: {err}"),
+            },
+        }
+
+        // Repost broken panels, rejoin configured voice channels, start the
+        // reconciler that keeps the panel in step with playback.
+        panel::restore(&ctx).await;
+
+        // Unattended path used by the measurement runs: join a fixed channel and
+        // optionally queue a comma-separated list of sources.
+        if let (Ok(guild), Ok(voice)) = (env::var("POC_GUILD_ID"), env::var("POC_VOICE_ID")) {
+            let (Ok(guild), Ok(voice)) = (guild.parse::<u64>(), voice.parse::<u64>()) else {
+                warn!("POC_GUILD_ID / POC_VOICE_ID are not numeric ids");
+                return;
+            };
+            let Some(songbird) = songbird::get(&ctx).await else {
+                error!("songbird is not registered");
+                return;
+            };
+            let guild_id = GuildId::new(guild);
+            let channel_id = ChannelId::new(voice);
+            match songbird.join(guild_id, channel_id).await {
+                Ok(_) => info!(%channel_id, "joined voice channel"),
+                Err(err) => {
+                    error!("voice join failed: {err}");
+                    return;
+                }
+            }
+            if let Ok(value) = env::var("POC_PLAY").or_else(|_| env::var("POC_FILE")) {
+                for item in value.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+                    match actions::resolve_source(item).await {
+                        Ok(resolved) => {
+                            queue::enqueue(
+                                guild_id,
+                                queue::Queued {
+                                    source: resolved.source,
+                                    title: resolved.title,
+                                    artist: resolved.artist,
+                                    duration: resolved.duration,
+                                    requester: None,
+                                },
+                            )
+                            .await;
+                        }
+                        Err(err) => warn!(%item, %err, "could not queue the unattended source"),
+                    }
+                }
+                queue::play_next(Arc::clone(&songbird), guild_id).await;
+            }
+        }
+    }
+
+    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        match interaction {
+            Interaction::Command(command) => handle_command(&ctx, command).await,
+            Interaction::Component(component) => panel::handle_component(&ctx, &component).await,
+            _ => {}
+        }
+    }
+
+    async fn message(&self, ctx: Context, message: Message) {
+        let Some(guild_id) = message.guild_id else {
+            return;
+        };
+        let Some(channel_id) = managed_channel(guild_id).await else {
+            return;
+        };
+        if message.channel_id != channel_id {
+            return;
+        }
+
+        // The panel is the one message that stays.
+        if panel::is_panel_message(guild_id, message.id).await {
+            return;
+        }
+
+        if message.author.bot {
+            // In panel mode the channel belongs to the panel: clear everything.
+            // In legacy mode the bot's own self-expiring replies must survive.
+            if panel::has_panel(guild_id) {
+                let _ = message.delete(&ctx.http).await;
+            }
+            return;
+        }
+
+        if !text_requests_enabled() {
+            return;
+        }
+
+        // Delete first: the channel is a control surface, not a conversation.
+        let _ = message.delete(&ctx.http).await;
+
+        let content = message.content.trim().to_owned();
+        if content.is_empty() {
+            return;
+        }
+        if content.chars().count() > 500 {
+            feedback(
+                &ctx,
+                guild_id,
+                channel_id,
+                false,
+                "That request is too long.",
+            )
+            .await;
+            return;
+        }
+        if !permissions::allowed_partial(message.member.as_deref()) {
+            feedback(
+                &ctx,
+                guild_id,
+                channel_id,
+                false,
+                "You don't have permission to use this bot.",
+            )
+            .await;
+            return;
+        }
+        if !cooldown_ok(message.author.id) {
+            feedback(&ctx, guild_id, channel_id, false, "Slow down a moment.").await;
+            return;
+        }
+
+        let by = RequestedBy {
+            id: message.author.id,
+            name: message
+                .member
+                .as_ref()
+                .and_then(|member| member.nick.clone())
+                .or_else(|| message.author.global_name.clone())
+                .unwrap_or_else(|| message.author.name.clone()),
+        };
+
+        let result = match control_for(&content) {
+            Some(Control::Skip) => actions::skip(guild_id).await,
+            Some(Control::Stop) => actions::stop(guild_id).await,
+            Some(Control::Pause) => actions::pause(guild_id).await,
+            Some(Control::Resume) => actions::resume(guild_id).await,
+            Some(Control::NowPlaying) => short_now_playing(guild_id).await,
+            Some(Control::Queue) => Ok(short_queue(guild_id).await),
+            Some(Control::Loop) => queue::toggle_loop(guild_id).await.map(|looping| {
+                if looping { "Loop on" } else { "Loop off" }.to_owned()
+            }),
+            Some(Control::Shuffle) => actions::shuffle(guild_id).await,
+            None => match songbird::get(&ctx).await {
+                Some(songbird) => {
+                    actions::request(&ctx, &songbird, guild_id, by, &content).await
+                }
+                None => Err("Voice subsystem is not ready.".to_owned()),
+            },
+        };
+
+        match result {
+            Ok(text) => feedback(&ctx, guild_id, channel_id, true, text).await,
+            Err(err) => feedback(&ctx, guild_id, channel_id, false, err).await,
+        }
+    }
+
+    async fn message_delete(
+        &self,
+        _ctx: Context,
+        _channel_id: ChannelId,
+        deleted_message_id: MessageId,
+        guild_id: Option<GuildId>,
+    ) {
+        let Some(guild_id) = guild_id else {
+            return;
+        };
+        if panel::is_panel_message(guild_id, deleted_message_id).await {
+            info!(%guild_id, "panel message was deleted; reposting");
+            panel::repost(guild_id).await;
+        }
+    }
+
+    async fn channel_delete(
+        &self,
+        _ctx: Context,
+        channel: GuildChannel,
+        _messages: Option<Vec<Message>>,
+    ) {
+        panel::forget_channel(channel.guild_id, channel.id).await;
+    }
+}
+
+enum Control {
+    Skip,
+    Stop,
+    Pause,
+    Resume,
+    NowPlaying,
+    Queue,
+    Loop,
+    Shuffle,
+}
+
+/// Exact single words that control playback instead of queueing a search.
+fn control_for(text: &str) -> Option<Control> {
+    match text.to_ascii_lowercase().as_str() {
+        "skip" | "next" | "s" => Some(Control::Skip),
+        "stop" => Some(Control::Stop),
+        "pause" => Some(Control::Pause),
+        "resume" => Some(Control::Resume),
+        "np" | "nowplaying" => Some(Control::NowPlaying),
+        "queue" | "q" => Some(Control::Queue),
+        "loop" => Some(Control::Loop),
+        "shuffle" => Some(Control::Shuffle),
+        _ => None,
+    }
+}
+
+fn cooldown_ok(user: UserId) -> bool {
+    let now = Instant::now();
+    if let Some(last) = COOLDOWN.get(&user)
+        && now.duration_since(*last) < COOLDOWN_TIMEOUT
+    {
+        return false;
+    }
+    COOLDOWN.insert(user, now);
+    true
+}
+
+/// The channel a guild treats as its music surface: the panel channel if one is
+/// deployed, otherwise the legacy `/requestchannel` setting.
+async fn managed_channel(guild_id: GuildId) -> Option<ChannelId> {
+    if let Some(channel) = panel::panel_channel(guild_id) {
+        return Some(channel);
+    }
+    settings::request_channel(guild_id).await
+}
+
+/// Answer a text request. With a panel the answer is a transient line inside the
+/// panel, so the channel never gains a second message.
+async fn feedback(
+    ctx: &Context,
+    guild_id: GuildId,
+    channel_id: ChannelId,
+    ok: bool,
+    text: impl Into<String>,
+) {
+    let text = text.into();
+    if panel::has_panel(guild_id) {
+        panel::flash(guild_id, ok, text);
+        panel::refresh_now(guild_id).await;
+    } else {
+        let text = if ok { text } else { format!("⚠️ {text}") };
+        notify(ctx, channel_id, text, 10).await;
+    }
+}
+
+async fn handle_command(ctx: &Context, command: CommandInteraction) {
+    let Some(guild_id) = command.guild_id else {
+        return;
+    };
+
+    // Defer first: search plus resolve can exceed Discord's 3 s window.
+    if let Err(err) = command.defer_ephemeral(&ctx.http).await {
+        error!("could not defer the interaction: {err}");
+        return;
+    }
+
+    if !permissions::allowed_member(command.member.as_deref()) {
+        respond(ctx, &command, "⚠️ You don't have permission to use this bot.").await;
+        return;
+    }
+
+    let Some(songbird) = songbird::get(ctx).await else {
+        respond(ctx, &command, "⚠️ Voice subsystem is not ready.").await;
+        return;
+    };
+    let user_id = command
+        .member
+        .as_ref()
+        .map_or(command.user.id, |member| member.user.id);
+
+    let result = match command.data.name.as_str() {
+        "join" => actions::join_voice(ctx, &songbird, guild_id, user_id)
+            .await
+            .map(|channel| format!("Joined <#{channel}>.")),
+        "leave" => {
+            queue::clear(guild_id).await;
+            if let Some(handle) = queue::current_handle(guild_id).await {
+                let _ = handle.stop();
+            }
+            queue::drop_proxy(guild_id).await;
+            queue::reset_current(guild_id).await;
+            queue::forget(guild_id);
+            if let Err(err) = settings::set_voice_channel(guild_id, None).await {
+                warn!(%guild_id, %err, "could not clear the configured voice channel");
+            }
+            match songbird.remove(guild_id).await {
+                Ok(()) => Ok("Left the voice channel.".to_owned()),
+                Err(err) => Err(format!("could not leave: {err}")),
+            }
+        }
+        "play" => {
+            let raw = string_named(&command, "source").unwrap_or_default();
+            let raw = raw.trim();
+            if raw.is_empty() {
+                Err("Usage: /play <song name | YouTube URL | file path>".to_owned())
+            } else {
+                actions::request(ctx, &songbird, guild_id, requested_by(&command), raw).await
+            }
+        }
+        "search" => search_tracks(&command).await,
+        "pause" => actions::pause(guild_id).await,
+        "resume" => actions::resume(guild_id).await,
+        "skip" => actions::skip(guild_id).await,
+        "stop" => actions::stop(guild_id).await,
+        "queue" => Ok(actions::queue_summary(guild_id).await),
+        "nowplaying" => actions::now_playing(guild_id).await,
+        "volume" => {
+            let percent = integer_named(&command, "percent")
+                .unwrap_or(100)
+                .clamp(0, 200);
+            match queue::set_volume(guild_id, percent as f32 / 100.0).await {
+                Ok(volume) => Ok(format!("Volume set to {:.0}%.", volume * 100.0)),
+                Err(err) => Err(err),
+            }
+        }
+        "loop" => actions::toggle_loop(guild_id).await,
+        "shuffle" => actions::shuffle(guild_id).await,
+        "back" => match queue::back(guild_id).await {
+            Some(title) => Ok(format!("⏮️ Playing previous: **{title}**")),
+            None => Err("There is no previous track.".to_owned()),
+        },
+        "clear" => actions::clear(guild_id).await,
+        "requestchannel" => set_request_channel(&command, guild_id).await,
+        "setup" => setup_command(ctx, &command, guild_id).await,
+        other => Err(format!("Unknown command `{other}`.")),
+    };
+
+    match result {
+        Ok(message) => respond(ctx, &command, message).await,
+        Err(message) => respond(ctx, &command, format!("⚠️ {message}")).await,
+    }
+
+    if panel::has_panel(guild_id) {
+        panel::refresh_now(guild_id).await;
+    }
+}
+
+/// Short, single-line replies for the text-control words: the panel already
+/// shows the long form, and a flash is one line of small text.
+async fn short_now_playing(guild_id: GuildId) -> Result<String, String> {
+    let snapshot = queue::snapshot(guild_id).await;
+    let Some(current) = snapshot.current else {
+        return Err("Nothing is playing.".to_owned());
+    };
+    let mut text = format!("Now playing · {}", current.title);
+    if let Some(artist) = current.artist.as_deref().filter(|artist| !artist.trim().is_empty()) {
+        text.push_str(&format!(" — {artist}"));
+    }
+    Ok(text)
+}
+
+async fn short_queue(guild_id: GuildId) -> String {
+    let snapshot = queue::snapshot(guild_id).await;
+    match snapshot.queue_len {
+        0 => "The queue is empty.".to_owned(),
+        1 => "1 track queued.".to_owned(),
+        count => format!("{count} tracks queued."),
+    }
+}
+
+async fn search_tracks(command: &CommandInteraction) -> Result<String, String> {
+    let query = string_named(command, "query").unwrap_or_default();
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("Usage: /search <words>".to_owned());
+    }
+
+    let hits = search::search_songs(query, 5)
+        .await
+        .map_err(|err| format!("search failed: {err}"))?;
+    if hits.is_empty() {
+        return Err(format!("No results for `{query}`."));
+    }
+
+    let mut message = format!("**YouTube Music — `{query}`**\n");
+    for (index, hit) in hits.iter().enumerate() {
+        message.push_str(&format!(
+            "{}. [{}](https://www.youtube.com/watch?v={}) — {} [{}]\n",
+            index + 1,
+            hit.title,
+            hit.video_id,
+            hit.artist,
+            hit.duration
+        ));
+    }
+    message.push_str("\nUse `/play <link>` to queue one.");
+    Ok(message)
+}
+
+async fn setup_command(
+    ctx: &Context,
+    command: &CommandInteraction,
+    guild_id: GuildId,
+) -> Result<String, String> {
+    let may_manage = command.member.as_ref().is_some_and(|member| {
+        member.permissions.is_some_and(|permissions| {
+            permissions.contains(Permissions::MANAGE_GUILD)
+                || permissions.contains(Permissions::ADMINISTRATOR)
+        })
+    });
+    if !may_manage {
+        return Err("You need the Manage Server permission.".to_owned());
+    }
+    if !text_requests_enabled() {
+        return Err(
+            "Text requests are disabled (ENABLE_TEXT_REQUESTS), so the panel could not accept messages."
+                .to_owned(),
+        );
+    }
+
+    let channel = channel_named(command, "channel");
+    let voice = channel_named(command, "voice");
+    if let Some(voice) = &voice
+        && voice.kind != ChannelType::Voice
+    {
+        return Err("Pick a voice channel for `voice`.".to_owned());
+    }
+    let name = string_named(command, "name").unwrap_or_default();
+    let name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
+
+    panel::setup(
+        ctx,
+        guild_id,
+        channel.map(|channel| channel.id),
+        voice.map(|channel| channel.id),
+        name,
+    )
+    .await
+}
+
+async fn set_request_channel(
+    command: &CommandInteraction,
+    guild_id: GuildId,
+) -> Result<String, String> {
+    let may_manage = command.member.as_ref().is_some_and(|member| {
+        member
+            .permissions
+            .is_some_and(|permissions| permissions.contains(Permissions::MANAGE_GUILD))
+    });
+    if !may_manage {
+        return Err("You need the Manage Server permission.".to_owned());
+    }
+    if panel::has_panel(guild_id) {
+        return Err("This server uses the pinned panel; run /setup to move it.".to_owned());
+    }
+
+    let channel = channel_named(command, "channel").map(|channel| channel.id);
+
+    settings::set_request_channel(guild_id, channel)
+        .await
+        .map_err(|err| format!("could not save the setting: {err}"))?;
+
+    Ok(match channel {
+        Some(channel_id) => format!("Plain messages in <#{channel_id}> are now queued as songs."),
+        None => "Request channel cleared.".to_owned(),
+    })
+}
+
+fn requested_by(command: &CommandInteraction) -> RequestedBy {
+    RequestedBy {
+        id: command
+            .member
+            .as_ref()
+            .map_or(command.user.id, |member| member.user.id),
+        name: command.member.as_ref().map_or_else(
+            || command.user.name.clone(),
+            |member| member.display_name().to_owned(),
+        ),
+    }
+}
+
+async fn respond(ctx: &Context, command: &CommandInteraction, message: impl Into<String>) {
+    let builder = EditInteractionResponse::new().content(message.into());
+    if let Err(err) = command.edit_response(&ctx.http, builder).await {
+        error!("could not answer an interaction: {err}");
+    }
+}
+
+async fn notify(ctx: &Context, channel_id: ChannelId, text: String, delete_after: u64) {
+    match channel_id.say(&ctx.http, text).await {
+        Ok(message) => {
+            if delete_after > 0 {
+                let http = ctx.http.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(delete_after)).await;
+                    let _ = message.delete(&http).await;
+                });
+            }
+        }
+        Err(err) => error!("could not post a channel message: {err}"),
+    }
+}
+
+/// Discord only sends the options the user filled in, so options are looked up
+/// by name rather than by position.
+fn string_named(command: &CommandInteraction, name: &str) -> Option<String> {
+    command
+        .data
+        .options()
+        .into_iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match option.value {
+            ResolvedValue::String(value) => Some(value.to_owned()),
+            _ => None,
+        })
+}
+
+fn integer_named(command: &CommandInteraction, name: &str) -> Option<i64> {
+    command
+        .data
+        .options()
+        .into_iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match option.value {
+            ResolvedValue::Integer(value) => Some(value),
+            _ => None,
+        })
+}
+
+fn channel_named(command: &CommandInteraction, name: &str) -> Option<PartialChannel> {
+    command
+        .data
+        .options()
+        .into_iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match option.value {
+            ResolvedValue::Channel(channel) => Some((*channel).clone()),
+            _ => None,
+        })
+}
+
+fn commands() -> Vec<CreateCommand> {
+    vec![
+        CreateCommand::new("setup")
+            .description("Create the music channel and its pinned control panel")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .dm_permission(false)
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Channel,
+                    "channel",
+                    "Use an existing text channel instead of creating one",
+                )
+                .channel_types(vec![ChannelType::Text]),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Channel,
+                    "voice",
+                    "Voice channel to join now and after restarts",
+                )
+                .channel_types(vec![ChannelType::Voice]),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "name",
+                "Name for the channel /setup creates (default: music)",
+            )),
+        CreateCommand::new("join").description("Join your current voice channel"),
+        CreateCommand::new("leave").description("Disconnect and clear the queue"),
+        CreateCommand::new("play")
+            .description("Play a song by name, YouTube URL, audio URL, or file path")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "source",
+                    "Song name, YouTube/Music URL, direct audio URL, or host path",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("search")
+            .description("Search YouTube Music and list the top results")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "query", "What to search for")
+                    .required(true),
+            ),
+        CreateCommand::new("pause").description("Pause the current track"),
+        CreateCommand::new("resume").description("Resume the current track"),
+        CreateCommand::new("skip").description("Skip to the next track"),
+        CreateCommand::new("stop").description("Stop playback and clear the queue"),
+        CreateCommand::new("queue").description("Show what is playing and what is queued"),
+        CreateCommand::new("nowplaying").description("Show the current track and position"),
+        CreateCommand::new("volume")
+            .description("Set the volume (0-200%)")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "percent", "Volume percentage")
+                    .required(true)
+                    .min_int_value(0)
+                    .max_int_value(200),
+            ),
+        CreateCommand::new("loop").description("Toggle looping the current track"),
+        CreateCommand::new("shuffle").description("Shuffle the queue"),
+        CreateCommand::new("back").description("Play the previous track"),
+        CreateCommand::new("clear").description("Clear the queue without stopping playback"),
+        CreateCommand::new("requestchannel")
+            .description("(Legacy) Queue plain messages in a channel, without a panel")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Channel,
+                "channel",
+                "Channel to use (omit to clear the setting)",
+            )),
+    ]
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // rustls refuses to guess when several providers are compiled in; pick ring.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("no other crypto provider may be installed first");
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let token = env::var("POC_TOKEN").map_err(|_| anyhow::anyhow!("POC_TOKEN is required"))?;
+
+    stats::spawn_stats();
+
+    if let Ok(seconds) = env::var("POC_SECONDS").map(|value| value.parse::<u64>()) {
+        let seconds = seconds.map_err(|_| anyhow::anyhow!("POC_SECONDS must be a number"))?;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            info!("POC_SECONDS elapsed; exiting");
+            std::process::exit(0);
+        });
+    }
+
+    let mut intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
+    if text_requests_enabled() {
+        info!("text-channel requests enabled");
+        intents |= GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT;
+    }
+
+    let mut client = Client::builder(token, intents)
+        .event_handler(Handler)
+        .register_songbird()
+        .await?;
+
+    info!("starting bot");
+    client.start().await?;
+    Ok(())
+}

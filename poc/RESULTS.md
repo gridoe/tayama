@@ -1,0 +1,134 @@
+# Rust voice PoC — results
+
+Measurements taken on the Orange Pi 3 LTS (`raspberrypi.local`, 4× Cortex-A53 @1.8 GHz,
+1.9 GB RAM, Ubuntu 22.04, glibc 2.35).
+
+**Verdict: GO.** A native Rust bot ran 11 minutes of YouTube Music audio on the Pi
+at **~20 MB RSS and ~2.7 % of one core**, with zero errors and 0.3 s track gaps —
+about **12× less memory** than the Node.js + Lavalink stack it would replace.
+
+---
+
+## Baseline — the stack being replaced
+
+Measured 2026-10-20 ~23:05 EEST, idle (nobody playing).
+
+| Container | RSS | CPU |
+|---|---|---|
+| `old-bot` (Node, discord.js) | 31 MB | 0.01 % |
+| `lavalink` (Java) | 204 MB | 0.12 % |
+| **total** | **235 MB** | ~0.13 % |
+
+## The PoC
+
+- `serenity 0.12.5` (gateway) + `songbird 0.6.1` (voice, DAVE via `davey`).
+- libopus vendored through `opus2/bundled` — no system libopus, no ffmpeg, no Java, no Node.
+- YouTube Music resolved through the **VISIONOS `player`** endpoint (refryt's approach):
+  one HTTPS request, direct stream URLs, no cipher/`n`/PO-token work.
+- Those URLs are throttled in a single GET, so they are re-served by a **local range
+  proxy** that reads upstream in 1 MiB ranges.
+- Cross-built on the x86_64 desktop with `cross`; artifact is 15 MB,
+  `ELF 64-bit ... ARM aarch64`, highest glibc symbol `GLIBC_2.18`.
+- 12 unit tests (URL shapes, video-id extraction, range parsing) pass.
+
+## M1 — voice + Opus passthrough (local file)
+
+2026-10-20 20:53:56–20:54:20 UTC, channel `CHANNEL_ID` ("General").
+
+| Metric | Result |
+|---|---|
+| Gateway connect | OK |
+| Voice crypto | negotiated `Aes256Gcm` (`aead_aes256_gcm_rtpsize`) |
+| Codec path | symphonia OGG demuxer → Opus passthrough |
+| Playback | 20 s track ran to the end, `End` fired, queue drained |
+| RSS while playing | **11–12 MB** |
+| CPU while playing | **1.4–2.0 % of one core** |
+
+## M2 — YouTube Music resolve + proxy
+
+**Desktop probe** (x86_64, `cargo run --example resolve_probe`):
+
+| Step | Result |
+|---|---|
+| VISIONOS `player` resolve | **419 ms**, one HTTPS request |
+| Stream | `audio/webm`, 3 433 755 bytes |
+| Proxy range read | `206 Partial Content`, 65 536 bytes, EBML header `1a45dfa3` |
+
+**On the Pi** (Tamaya, 2026-10-20 21:13 UTC):
+
+| Metric | Result |
+|---|---|
+| Resolve after join | **~0.3 s** |
+| Decoder | symphonia WebM demuxer → Opus passthrough, no ffmpeg |
+| `Playable` after enqueue | 0.34 s |
+| RSS while streaming | **17–18 MB** |
+| CPU while streaming | **2.0–3.2 % of one core** |
+| Proxy/upstream errors (2 min) | **0** |
+
+**Audio confirmed by ear**: the track was clearly audible in the channel.
+
+## M3 — 11-minute continuous run
+
+2026-10-20 21:16:45–21:27:44 UTC, four queued tracks, three transitions.
+
+| Metric | Result |
+|---|---|
+| Tracks completed | 3 full tracks, 4th started |
+| Track gap (End → next `Playable`) | **0.29 s / 0.30 s / 0.32 s** |
+| RSS over the run | 16 → 17 → 19 → 20 → 21 → 20 MB (plateau ~20–21) |
+| CPU | 1.8–4.6 %, roughly 2.7 % average |
+| Errors / warnings in 11 min | **0** |
+| Exit | clean, `POC_SECONDS` elapsed |
+
+### Memory trend
+
+```
+21:16  16 MB   track 1 start
+21:17  17 MB
+21:18  17 MB
+21:19  17 MB
+21:20  19 MB   track 2 start
+21:21  19 MB
+21:22  20 MB
+21:23  20 MB
+21:24  21 MB   track 3 start
+21:25  21 MB
+21:26  21 MB
+21:27  20 MB   track 4, then exit
+```
+
+The step at each transition is the un-reclaimed proxy listener plus fresh decode
+buffers, but it plateaus around 20–21 MB rather than growing linearly — so it is
+allocator retention, not an unbounded leak. Worth reclaiming per-track in the real
+bot, but not a blocker.
+
+---
+
+## What this proves
+
+- A Rust bot is viable on this Pi: **voice, DAVE, YouTube Music playback**, all working.
+- The heavyweight part of the old stack (Lavalink's 204 MB JVM) is buying YouTube
+  extraction, and the VISIONOS endpoint plus a 150-line range proxy covers that case
+  for a music bot.
+- The saving is real and large: **~215 MB** freed, which the Pi needs — it was
+  running 545 MB into swap with the old stack.
+
+## Known gaps before this is a real bot
+
+| Gap | Impact |
+|---|---|
+| No search — `/play` needs a URL | Text queries and text-channel requests need an Innertube search call |
+| Proxy listeners accumulate per track | Plateaued at ~1 MB/track in testing; reclaim on `End` |
+| No re-resolve if a stream URL expires mid-track | URLs last ~6 h; irrelevant for normal tracks |
+| Single guild, single voice channel tested | Multi-guild state exists but is untested |
+| No queue persistence, no permissions, no web panel | Deliberately out of PoC scope |
+| `nohup` under root | Needs a proper systemd unit for production |
+
+## Reproduce
+
+```bash
+cd poc
+cargo test
+cargo run --example resolve_probe -- "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+../scripts/cross-build.sh          # aarch64 build (cross or zigbuild)
+```

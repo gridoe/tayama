@@ -1,0 +1,231 @@
+//! Per-guild settings, persisted as one small JSON file.
+//!
+//! Writes go to a temporary file and are renamed into place, so a crash mid
+//! write cannot leave a half-written settings file behind.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serenity::all::{ChannelId, GuildId, MessageId};
+use tokio::sync::Mutex;
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub guilds: HashMap<String, GuildSettings>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct GuildSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_channel: Option<String>,
+}
+
+/// Serialises read-modify-write cycles within this process.
+static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn path() -> PathBuf {
+    let dir = std::env::var("POC_DATA_DIR").unwrap_or_else(|_| "/opt/beatpoc/data".to_owned());
+    PathBuf::from(dir).join("settings.json")
+}
+
+fn load() -> Settings {
+    std::fs::read_to_string(path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save(settings: &Settings) -> Result<()> {
+    let path = path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("cannot create {parent:?}"))?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(settings)?;
+    std::fs::write(&temporary, json).with_context(|| format!("cannot write {temporary:?}"))?;
+    std::fs::rename(&temporary, &path).with_context(|| format!("cannot replace {path:?}"))?;
+    Ok(())
+}
+
+fn parse_channel(value: Option<&String>) -> Option<ChannelId> {
+    value
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(ChannelId::new)
+}
+
+pub async fn request_channel(guild_id: GuildId) -> Option<ChannelId> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    let guild = settings.guilds.get(&guild_id.get().to_string())?;
+    parse_channel(guild.request_channel.as_ref())
+}
+
+pub async fn set_request_channel(guild_id: GuildId, channel: Option<ChannelId>) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.request_channel = channel.map(|id| id.get().to_string());
+    save(&settings)
+}
+
+/// The pinned panel message for a guild, if one was deployed.
+pub async fn panel(guild_id: GuildId) -> Option<(ChannelId, MessageId)> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    let guild = settings.guilds.get(&guild_id.get().to_string())?;
+    let channel = parse_channel(guild.panel_channel.as_ref())?;
+    let message = guild
+        .panel_message
+        .as_ref()?
+        .parse::<u64>()
+        .ok()
+        .map(MessageId::new)?;
+    Some((channel, message))
+}
+
+/// Every guild that has a deployed panel.
+pub async fn panels() -> Vec<(GuildId, ChannelId, MessageId)> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    settings
+        .guilds
+        .iter()
+        .filter_map(|(guild, entry)| {
+            let guild_id = guild.parse::<u64>().ok().map(GuildId::new)?;
+            let channel = parse_channel(entry.panel_channel.as_ref())?;
+            let message = entry
+                .panel_message
+                .as_ref()?
+                .parse::<u64>()
+                .ok()
+                .map(MessageId::new)?;
+            Some((guild_id, channel, message))
+        })
+        .collect()
+}
+
+/// Record a freshly deployed panel together with the channel it manages.
+pub async fn set_setup(
+    guild_id: GuildId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.request_channel = Some(channel.get().to_string());
+    entry.panel_channel = Some(channel.get().to_string());
+    entry.panel_message = Some(message.get().to_string());
+    save(&settings)
+}
+
+/// Update only the panel message id, after the message was re-posted.
+pub async fn set_panel(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.request_channel = Some(channel.get().to_string());
+    entry.panel_channel = Some(channel.get().to_string());
+    entry.panel_message = Some(message.get().to_string());
+    save(&settings)
+}
+
+pub async fn clear_panel(guild_id: GuildId) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.panel_channel = None;
+    entry.panel_message = None;
+    save(&settings)
+}
+
+pub async fn voice_channel(guild_id: GuildId) -> Option<ChannelId> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    let guild = settings.guilds.get(&guild_id.get().to_string())?;
+    parse_channel(guild.voice_channel.as_ref())
+}
+
+pub async fn set_voice_channel(guild_id: GuildId, channel: Option<ChannelId>) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.voice_channel = channel.map(|id| id.get().to_string());
+    save(&settings)
+}
+
+/// Every guild with a voice channel the bot should rejoin after a restart.
+pub async fn voice_channels() -> Vec<(GuildId, ChannelId)> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    settings
+        .guilds
+        .iter()
+        .filter_map(|(guild, entry)| {
+            let guild_id = guild.parse::<u64>().ok().map(GuildId::new)?;
+            let channel = parse_channel(entry.voice_channel.as_ref())?;
+            Some((guild_id, channel))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GuildSettings, Settings};
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let old = r#"{"guilds":{"123":{"request_channel":"456"}}}"#;
+        let settings: Settings = serde_json::from_str(old).expect("legacy settings must parse");
+        let guild = settings.guilds.get("123").expect("guild entry");
+        assert_eq!(guild.request_channel.as_deref(), Some("456"));
+        assert!(guild.panel_channel.is_none());
+        assert!(guild.panel_message.is_none());
+        assert!(guild.voice_channel.is_none());
+    }
+
+    #[test]
+    fn empty_fields_are_not_serialised() {
+        let json = serde_json::to_string(&GuildSettings::default()).expect("serialise");
+        assert_eq!(json, "{}");
+    }
+
+    #[test]
+    fn panel_ids_round_trip() {
+        let guild = GuildSettings {
+            request_channel: Some("1".to_owned()),
+            panel_channel: Some("2".to_owned()),
+            panel_message: Some("3".to_owned()),
+            voice_channel: Some("4".to_owned()),
+        };
+        let json = serde_json::to_string(&guild).expect("serialise");
+        let back: GuildSettings = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back.panel_message.as_deref(), Some("3"));
+        assert_eq!(back.voice_channel.as_deref(), Some("4"));
+    }
+}

@@ -1,0 +1,37 @@
+[package]
+name = "beatpoc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache"] }
+songbird = { version = "0.6.1", default-features = true, features = ["serenity"] }
+# Force a vendored libopus build so cross-compiling never needs a system libopus.
+opus2 = { version = "0.4", features = ["bundled"] }
+# Songbird ships no symphonia codecs by default; these are what let it demux
+# Ogg/WebM and pass Opus through without spawning ffmpeg.
+symphonia = { version = "0.5", default-features = false, features = ["mkv", "ogg", "isomp4", "aac", "mp3", "flac", "vorbis", "pcm"] }
+tokio = { version = "1", features = ["full"] }
+# Must match songbird's reqwest (0.12) or HttpRequest::new won't typecheck.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Anonymous YouTube Music search for /play <name>; account browsing uses the same crate.
+ytmapi-rs = { version = "0.3.3", default-features = false, features = ["rustls", "simplified-queries", "reqwest", "serde_json"] }
+# ytmapi-rs wants a reqwest 0.13 client (songbird uses 0.12), so this is aliased.
+reqwest13 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls", "gzip", "cookies"] }
+dashmap = "6"
+fastrand = "2"
+async-trait = "0.1"
+# Both ring (serenity/songbird) and aws-lc-rs (ytmapi-rs) end up enabled, so the
+# process provider must be chosen explicitly or every TLS handshake panics.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,111 @@
+# Tamaya (beatpoc)
+
+Native Rust Discord music bot: one small process that replaces a Node.js bot +
+Lavalink (Java) on the Orange Pi.
+
+Playback is resolved through the VISIONOS `player` endpoint and re-served by a
+local range proxy, so there is no external service and no ffmpeg.
+
+## What it does
+
+- Connects with `serenity`, joins voice with `songbird` (DAVE-capable).
+- Sources: local file, direct HTTP(S) audio URL, YouTube / YouTube Music URLs, and
+  YouTube Music search (`/play <words>`).
+- `/setup` creates a managed `#music` channel whose only message is a pinned panel.
+  Everything else in that channel is deleted; the panel is edited in place.
+- Panel: previous / play-pause / next, then loop / autoplay / stop, plus a
+  queue-jump menu, with the current track, progress bar, album art and `Up Next`.
+- Autoplay continues with the YouTube Music radio for the last track once the
+  queue runs out (`/stop` ends the session instead of starting the radio).
+- Requests can also be typed in the channel: a song name is queued, and
+  `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
+  Feedback appears briefly inside the panel instead of as extra messages.
+
+## The panel
+
+One embed, up to three component rows, entirely derived from queue state:
+
+| state | accent | header |
+|---|---|---|
+| playing | Apple Music red `#FA233B` | `♪  Now Playing` |
+| paused | system orange `#FF9F0A` | `♪  Paused` |
+| idle | system grey `#8E8E93` | `♪  Tamaya` |
+
+The renderer lives in `src/panel.rs`; colours, glyphs, queue length and timings are
+constants at the top of that file. A reconciler ticks every 2 s and edits the panel
+only when the rendered payload changed (and never faster than once a second), so a
+playing track updates its clock about every 5 s while idle costs no API calls.
+Control clicks bypass that gap, so the button flips as soon as the action lands.
+
+`/setup` options: `channel` (adopt an existing text channel), `voice` (join and
+rejoin this channel after restarts), `name` (default `music`). It is idempotent:
+running it again repairs the panel instead of creating a second one. The bot
+re-posts the panel if it is deleted and stops tracking it if the channel is.
+
+## Configuration (env)
+
+| Variable | Meaning |
+|---|---|
+| `POC_TOKEN` | bot token (required) |
+| `POC_GUILD_ID` | guild to register commands in (instant, vs ~1 h for global) |
+| `POC_VOICE_ID` | if set, joins this channel on ready (measurement path) |
+| `POC_FILE` | if set with `POC_VOICE_ID`, queues this file on ready |
+| `POC_SECONDS` | exit after N seconds (for measurement runs) |
+| `ENABLE_TEXT_REQUESTS` | `true` to enable the message intents, typed requests and the panel |
+| `POC_DATA_DIR` | where `settings.json` lives (default `/opt/beatpoc/data`) |
+| `ALLOWED_ROLES` | comma-separated role ids allowed to control the bot (empty = everyone) |
+| `RUST_LOG` | `info` by default |
+
+`/setup` needs the Manage Server permission; plain requests in the managed channel
+need none.
+
+## Build
+
+```bash
+# host build (x86_64) — for the probes and tests
+cargo test
+cargo run --example resolve_probe -- "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+
+# Pi build (aarch64), from this machine
+../scripts/cross-build.sh
+```
+
+The cross-build needs either `cargo-zigbuild` + `zig`, or `cross` (Docker).
+`cross` works here with the rustup toolchain first on `PATH`:
+
+```bash
+PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH" \
+  cross build --release --target aarch64-unknown-linux-gnu
+```
+
+## Run on the Pi
+
+```bash
+../scripts/run-poc.sh 600     # copies binary + env, runs for 10 min
+```
+
+`scripts/poc.env` holds `POC_TOKEN` and friends and is never committed.
+
+## Layout
+
+| file | role |
+|---|---|
+| `src/main.rs` | gateway, slash commands, message lifecycle, interaction routing |
+| `src/panel.rs` | panel renderer, reconciler, `/setup`, component handling |
+| `src/queue.rs` | per-guild queue, history, snapshot, volume, jump |
+| `src/actions.rs` | behaviour shared by commands, text and the panel |
+| `src/resolve.rs` | VISIONOS player resolution |
+| `src/proxy.rs` | ranged re-serving of YouTube streams |
+| `src/search.rs` | anonymous YouTube Music search |
+| `src/settings.rs` | persisted per-guild settings |
+| `src/permissions.rs` | `ALLOWED_ROLES` gate |
+| `src/stats.rs` | RSS/CPU logging |
+
+## Known limits
+
+- Discord components v2 (containers, separators) is not in a released serenity yet;
+  the panel uses embeds plus action rows, which is the current ceiling.
+- One managed channel and one panel per guild.
+- Queue and panel state are in memory; only channel/message/voice ids are persisted
+  (autoplay resets to off after a restart).
+- No idle auto-leave: the bot stays in voice after the queue drains.
