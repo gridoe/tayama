@@ -609,7 +609,9 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             }
             description.push_str(&format!("-# {}", meta.join(" · ")));
         }
-        None => description.push_str("Type a song name to add it to the queue."),
+        None => description.push_str(
+            "Type a song name to add it to the queue.\n-# Start with ? to pick from search results.",
+        ),
     }
     if let Some(flash) = &view.flash {
         description.push_str("\n\n-# ");

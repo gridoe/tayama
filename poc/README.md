@@ -18,7 +18,8 @@ local range proxy, so there is no external service and no ffmpeg.
   queue-jump menu, with the current track, progress bar, album art and `Up Next`.
 - Autoplay continues with the YouTube Music radio for the last track once the
   queue runs out (`/stop` ends the session instead of starting the radio).
-- Requests can also be typed in the channel: a song name is queued, and
+- Requests can also be typed in the channel: a song name queues the best match,
+  `?song name` opens a picker with the top ten results, and
   `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
   Feedback appears briefly inside the panel instead of as extra messages.
 

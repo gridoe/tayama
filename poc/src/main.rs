@@ -20,10 +20,11 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use serenity::all::{
     ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, ComponentInteraction,
-    ComponentInteractionDataKind, Context, CreateActionRow, CreateCommand, CreateCommandOption,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse,
-    EventHandler, GatewayIntents, GuildChannel, GuildId, Interaction, Message, MessageId,
-    PartialChannel, Permissions, Ready, ResolvedValue, UserId,
+    ComponentInteractionDataKind, Context, CreateActionRow, CreateAllowedMentions, CreateCommand,
+    CreateCommandOption, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
+    CreateSelectMenuOption, EditInteractionResponse, EventHandler, GatewayIntents, GuildChannel,
+    GuildId, Interaction, Message, MessageFlags, MessageId, PartialChannel, Permissions, Ready,
+    ResolvedValue, UserId,
 };
 use songbird::SerenityInit;
 use tracing::{error, info, warn};
@@ -43,6 +44,13 @@ struct SearchSession {
 
 static SEARCHES: LazyLock<DashMap<MessageId, SearchSession>> = LazyLock::new(DashMap::new);
 const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Prefix for "show me the results" in the managed channel: bare text queues
+/// the best match, `?text` opens the picker.
+const SEARCH_PREFIX: char = '?';
+/// The picker currently open per channel, so a new one replaces it.
+static PICKERS: LazyLock<DashMap<ChannelId, MessageId>> = LazyLock::new(DashMap::new);
+const PICKER_TTL: Duration = Duration::from_secs(90);
 
 fn text_requests_enabled() -> bool {
     env::var("ENABLE_TEXT_REQUESTS")
@@ -151,9 +159,9 @@ impl EventHandler for Handler {
         }
 
         if message.author.bot {
-            // In panel mode the channel belongs to the panel: clear everything.
-            // In legacy mode the bot's own self-expiring replies must survive.
-            if panel::has_panel(guild_id) {
+            // In panel mode the channel belongs to the panel, but interactive
+            // messages (the panel itself, an open search picker) are kept.
+            if panel::has_panel(guild_id) && message.components.is_empty() {
                 let _ = message.delete(&ctx.http).await;
             }
             return;
@@ -206,6 +214,11 @@ impl EventHandler for Handler {
                 .or_else(|| message.author.global_name.clone())
                 .unwrap_or_else(|| message.author.name.clone()),
         };
+
+        if let Some(query) = content.strip_prefix(SEARCH_PREFIX) {
+            open_search_from_text(&ctx, guild_id, channel_id, query).await;
+            return;
+        }
 
         let result = match control_for(&content) {
             Some(Control::Skip) => actions::skip(guild_id).await,
@@ -444,6 +457,77 @@ async fn short_queue(guild_id: GuildId) -> String {
 }
 
 /// `/search` replies with one quiet line and a picker; choosing a track queues it.
+/// `?song name` in the managed channel: post a picker instead of guessing.
+async fn open_search_from_text(
+    ctx: &Context,
+    guild_id: GuildId,
+    channel_id: ChannelId,
+    query: &str,
+) {
+    let query = query.trim();
+    if query.is_empty() {
+        feedback(ctx, guild_id, channel_id, false, "Type `?song name` to search.").await;
+        return;
+    }
+
+    let hits = match search::search_songs(query, 10).await {
+        Ok(hits) => hits,
+        Err(err) => {
+            feedback(
+                ctx,
+                guild_id,
+                channel_id,
+                false,
+                format!("search failed: {err}"),
+            )
+            .await;
+            return;
+        }
+    };
+    if hits.is_empty() {
+        feedback(
+            ctx,
+            guild_id,
+            channel_id,
+            false,
+            format!("No results for “{query}”."),
+        )
+        .await;
+        return;
+    }
+
+    // One picker per channel: drop the previous one before showing this one.
+    if let Some((_, previous)) = PICKERS.remove(&channel_id) {
+        let _ = channel_id.delete_message(&ctx.http, previous).await;
+    }
+
+    let builder = CreateMessage::new()
+        .content(format!("**Search** · {query}"))
+        .components(vec![search_menu(&hits)])
+        .allowed_mentions(CreateAllowedMentions::new());
+    match channel_id.send_message(&ctx.http, builder).await {
+        Ok(message) => {
+            SEARCHES.retain(|_, session| session.at.elapsed() < SEARCH_TTL);
+            SEARCHES.insert(
+                message.id,
+                SearchSession {
+                    hits,
+                    at: Instant::now(),
+                },
+            );
+            PICKERS.insert(channel_id, message.id);
+
+            let http = ctx.http.clone();
+            let id = message.id;
+            tokio::spawn(async move {
+                tokio::time::sleep(PICKER_TTL).await;
+                let _ = channel_id.delete_message(&http, id).await;
+            });
+        }
+        Err(err) => error!("could not post the search picker: {err}"),
+    }
+}
+
 async fn search_command(ctx: &Context, command: &CommandInteraction) {
     let query = string_named(command, "query").unwrap_or_default();
     let query = query.trim().to_owned();
@@ -594,9 +678,19 @@ async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
 
             let component = component.clone();
             let http = ctx.http.clone();
+            let channel_id = component.channel_id;
+            let message_id = component.message.id;
+            let ephemeral = component
+                .message
+                .flags
+                .is_some_and(|flags| flags.contains(MessageFlags::EPHEMERAL));
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(4)).await;
-                let _ = component.delete_response(&http).await;
+                if ephemeral {
+                    let _ = component.delete_response(&http).await;
+                } else {
+                    let _ = channel_id.delete_message(&http, message_id).await;
+                }
             });
         }
         // Keep the picker so the user can retry once they have joined voice.
