@@ -949,4 +949,20 @@ mod tests {
         assert_eq!(titles(guild).await, ["d", "a", "b", "c"]);
         forget(guild);
     }
+
+    #[tokio::test]
+    async fn jump_drops_or_keeps_the_tracks_before_the_target() {
+        let guild = GuildId::new(9105);
+        enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
+        let message = super::jump(guild, 2, false).await.unwrap();
+        assert_eq!(message, "Jumped to · c");
+        assert_eq!(titles(guild).await, ["c"]);
+        forget(guild);
+
+        let guild = GuildId::new(9106);
+        enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
+        super::jump(guild, 2, true).await.unwrap();
+        assert_eq!(titles(guild).await, ["c", "a", "b"]);
+        forget(guild);
+    }
 }
