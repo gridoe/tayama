@@ -361,6 +361,18 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
     }
 }
 
+/// A copy of every queued track. The panel snapshot only carries the first
+/// thirty, so saving a queue needs this instead.
+pub async fn all(guild_id: GuildId) -> Vec<Queued> {
+    state_for(guild_id)
+        .queue
+        .lock()
+        .await
+        .iter()
+        .cloned()
+        .collect()
+}
+
 /// Volume survives track changes: it is stored on the guild, then applied to
 /// every handle as it starts.
 pub async fn set_volume(guild_id: GuildId, volume: f32) -> Result<f32, String> {
@@ -963,6 +975,17 @@ mod tests {
         enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
         super::jump(guild, 2, false).await.unwrap();
         assert_eq!(titles(guild).await, ["c", "a", "b"]);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn all_returns_more_than_the_panel_snapshot() {
+        let guild = GuildId::new(9107);
+        for index in 0..35 {
+            enqueue(guild, queued(&format!("t{index}"))).await;
+        }
+        assert_eq!(super::all(guild).await.len(), 35);
+        assert_eq!(super::snapshot(guild).await.queue.len(), 30);
         forget(guild);
     }
 }

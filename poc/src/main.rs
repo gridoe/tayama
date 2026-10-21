@@ -6,6 +6,7 @@
 mod actions;
 mod panel;
 mod permissions;
+mod playlists;
 mod proxy;
 mod queue;
 mod resolve;
@@ -20,16 +21,18 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use serenity::all::{
-    ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType, ComponentInteraction,
-    ButtonStyle, ComponentInteractionDataKind, Context, CreateActionRow, CreateAllowedMentions,
-    CreateButton, CreateCommand, CreateCommandOption, CreateMessage, CreateSelectMenu,
-    CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse, EditMessage,
-    EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
-    MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedValue, UserId,
+    ButtonStyle, ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType,
+    ComponentInteraction, ComponentInteractionDataKind, Context, CreateActionRow,
+    CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption, CreateMessage,
+    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse,
+    EditMessage, EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
+    MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption, ResolvedValue,
+    UserId,
 };
-use songbird::SerenityInit;
+use songbird::{SerenityInit, Songbird};
 use tracing::{error, info, warn};
 
+use crate::playlists::SavedTrack;
 use crate::queue::RequestedBy;
 
 /// Per-user cooldown for text-channel requests.
@@ -500,6 +503,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             None => Err("There is no previous track.".to_owned()),
         },
         "clear" => actions::clear(guild_id).await,
+        "playlist" => playlist_command(ctx, &command, guild_id, &songbird).await,
         "requestchannel" => set_request_channel(&command, guild_id).await,
         "setup" => setup_command(ctx, &command, guild_id).await,
         "teardown" => teardown_command(ctx, &command, guild_id).await,
@@ -557,6 +561,244 @@ async fn change_jump_mode(
     } else {
         "Jumps keep the tracks in between.".to_owned()
     })
+}
+
+/// `/playlist …`: saved playlists, kept per guild in `playlists.json`.
+async fn playlist_command(
+    ctx: &Context,
+    command: &CommandInteraction,
+    guild_id: GuildId,
+    songbird: &Arc<Songbird>,
+) -> Result<String, String> {
+    let Some((action, options)) = subcommand(command) else {
+        return Err("Usage: /playlist <save|add|play|show|list|delete>".to_owned());
+    };
+    match action {
+        "save" => save_playlist(guild_id, &options).await,
+        "add" => add_to_playlist(guild_id, &options).await,
+        "play" => play_playlist(ctx, songbird, command, guild_id, &options).await,
+        "show" => show_playlist(guild_id, &options).await,
+        "list" => list_playlists(guild_id).await,
+        "delete" => delete_playlist(guild_id, &options).await,
+        other => Err(format!("Unknown playlist action `{other}`.")),
+    }
+}
+
+fn playlist_name(options: &[ResolvedOption<'_>]) -> Result<String, String> {
+    option_string(options, "name")
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "Name the playlist with `name:`.".to_owned())
+}
+
+async fn save_playlist(
+    guild_id: GuildId,
+    options: &[ResolvedOption<'_>],
+) -> Result<String, String> {
+    let name = playlist_name(options)?;
+    let queue = queue::all(guild_id).await;
+    if queue.is_empty() {
+        return Err("Nothing is queued to save.".to_owned());
+    }
+
+    let mut tracks = Vec::new();
+    let mut skipped = 0usize;
+    for track in &queue {
+        match saved_track_from_source(
+            &track.source,
+            &track.title,
+            track.artist.as_deref(),
+            track.duration,
+        ) {
+            Some(track) => tracks.push(track),
+            None => skipped += 1,
+        }
+    }
+    if tracks.is_empty() {
+        return Err("Only YouTube tracks can be saved.".to_owned());
+    }
+
+    let outcome = playlists::save(guild_id, &name, tracks).await?;
+    let mut message = format!(
+        "{} playlist · {} · {}",
+        if outcome.created { "Saved" } else { "Updated" },
+        outcome.name,
+        tracks_phrase(outcome.tracks)
+    );
+    if outcome.dropped > 0 {
+        message.push_str(&format!(" · {} left out", tracks_phrase(outcome.dropped)));
+    }
+    if skipped > 0 {
+        message.push_str(&format!(" · {} skipped", tracks_phrase(skipped)));
+    }
+    Ok(message)
+}
+
+async fn add_to_playlist(
+    guild_id: GuildId,
+    options: &[ResolvedOption<'_>],
+) -> Result<String, String> {
+    let name = playlist_name(options)?;
+    let raw = option_string(options, "track").map(|track| track.trim().to_owned());
+    let tracks = match raw.filter(|track| !track.is_empty()) {
+        Some(raw) => {
+            let request = actions::resolve_request(&raw).await?;
+            let saved: Vec<SavedTrack> = request
+                .tracks
+                .iter()
+                .filter_map(saved_track_from_resolved)
+                .collect();
+            if saved.is_empty() {
+                return Err("Only YouTube tracks can be saved.".to_owned());
+            }
+            saved
+        }
+        None => {
+            let snapshot = queue::snapshot(guild_id).await;
+            let Some(current) = snapshot.current else {
+                return Err("Nothing is playing to save.".to_owned());
+            };
+            let Some(video_id) = current.video_id else {
+                return Err(
+                    "The current track can't be saved; it is not a YouTube video.".to_owned(),
+                );
+            };
+            vec![SavedTrack {
+                video_id,
+                title: current.title,
+                artist: current.artist,
+                duration: current.duration.map(|duration| duration.as_secs()),
+            }]
+        }
+    };
+
+    let outcome = playlists::add(guild_id, &name, tracks).await?;
+    let mut message = format!(
+        "Added {} · {} · {}",
+        tracks_phrase(outcome.added),
+        outcome.name,
+        tracks_phrase(outcome.total)
+    );
+    if outcome.dropped > 0 {
+        message.push_str(&format!(" · {} left out", tracks_phrase(outcome.dropped)));
+    }
+    Ok(message)
+}
+
+async fn play_playlist(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    command: &CommandInteraction,
+    guild_id: GuildId,
+    options: &[ResolvedOption<'_>],
+) -> Result<String, String> {
+    let name = playlist_name(options)?;
+    let playlist = playlists::get(guild_id, &name)
+        .await
+        .ok_or_else(|| format!("There is no playlist called “{name}”."))?;
+    actions::play_saved(
+        ctx,
+        songbird,
+        guild_id,
+        requested_by(command),
+        &playlist.name,
+        &playlist.tracks,
+    )
+    .await
+}
+
+async fn show_playlist(
+    guild_id: GuildId,
+    options: &[ResolvedOption<'_>],
+) -> Result<String, String> {
+    let name = playlist_name(options)?;
+    let playlist = playlists::get(guild_id, &name)
+        .await
+        .ok_or_else(|| format!("There is no playlist called “{name}”."))?;
+    let mut message = format!(
+        "**{}** · {}",
+        playlist.name,
+        tracks_phrase(playlist.tracks.len())
+    );
+    for (index, track) in playlist.tracks.iter().take(20).enumerate() {
+        message.push_str(&format!("\n{}. {}", index + 1, clip(&track.title, 80)));
+        if let Some(artist) = track
+            .artist
+            .as_deref()
+            .filter(|artist| !artist.trim().is_empty())
+        {
+            message.push_str(&format!(" — {}", clip(artist, 40)));
+        }
+    }
+    if playlist.tracks.len() > 20 {
+        message.push_str(&format!("\n…and {} more", playlist.tracks.len() - 20));
+    }
+    Ok(message)
+}
+
+async fn list_playlists(guild_id: GuildId) -> Result<String, String> {
+    let summaries = playlists::list(guild_id).await;
+    if summaries.is_empty() {
+        return Ok(
+            "No saved playlists yet. Queue something, then `/playlist save name:<name>`."
+                .to_owned(),
+        );
+    }
+    let mut message = format!("Saved playlists · {}", summaries.len());
+    for summary in summaries.iter().take(25) {
+        message.push_str(&format!(
+            "\n**{}** · {}",
+            summary.name,
+            tracks_phrase(summary.tracks)
+        ));
+    }
+    if summaries.len() > 25 {
+        message.push_str(&format!("\n…and {} more", summaries.len() - 25));
+    }
+    Ok(message)
+}
+
+async fn delete_playlist(
+    guild_id: GuildId,
+    options: &[ResolvedOption<'_>],
+) -> Result<String, String> {
+    let name = playlist_name(options)?;
+    if playlists::delete(guild_id, &name).await? {
+        Ok(format!("Deleted · {name}"))
+    } else {
+        Err(format!("There is no playlist called “{name}”."))
+    }
+}
+
+fn tracks_phrase(count: usize) -> String {
+    if count == 1 {
+        "1 track".to_owned()
+    } else {
+        format!("{count} tracks")
+    }
+}
+
+fn saved_track_from_source(
+    source: &queue::Source,
+    title: &str,
+    artist: Option<&str>,
+    duration: Option<Duration>,
+) -> Option<SavedTrack> {
+    Some(SavedTrack {
+        video_id: source.video_id()?.to_owned(),
+        title: title.to_owned(),
+        artist: artist.map(str::to_owned),
+        duration: duration.map(|duration| duration.as_secs()),
+    })
+}
+
+fn saved_track_from_resolved(track: &actions::ResolvedSource) -> Option<SavedTrack> {
+    saved_track_from_source(
+        &track.source,
+        &track.title,
+        track.artist.as_deref(),
+        track.duration,
+    )
 }
 
 /// `/search` replies with one quiet line and a picker; choosing a track queues it.
@@ -1039,51 +1281,78 @@ async fn notify(ctx: &Context, channel_id: ChannelId, text: String, delete_after
 /// Discord only sends the options the user filled in, so options are looked up
 /// by name rather than by position.
 fn string_named(command: &CommandInteraction, name: &str) -> Option<String> {
-    command
-        .data
-        .options()
-        .into_iter()
-        .find(|option| option.name == name)
-        .and_then(|option| match option.value {
-            ResolvedValue::String(value) => Some(value.to_owned()),
-            _ => None,
-        })
+    option_string(&command.data.options(), name)
 }
 
 fn integer_named(command: &CommandInteraction, name: &str) -> Option<i64> {
-    command
-        .data
-        .options()
-        .into_iter()
-        .find(|option| option.name == name)
-        .and_then(|option| match option.value {
-            ResolvedValue::Integer(value) => Some(value),
-            _ => None,
-        })
+    option_integer(&command.data.options(), name)
 }
 
 fn boolean_named(command: &CommandInteraction, name: &str) -> Option<bool> {
-    command
-        .data
-        .options()
-        .into_iter()
+    option_boolean(&command.data.options(), name)
+}
+
+fn channel_named(command: &CommandInteraction, name: &str) -> Option<PartialChannel> {
+    option_channel(&command.data.options(), name)
+}
+
+/// The same lookups, for the options nested inside a subcommand.
+fn option_string(options: &[ResolvedOption<'_>], name: &str) -> Option<String> {
+    options
+        .iter()
         .find(|option| option.name == name)
-        .and_then(|option| match option.value {
-            ResolvedValue::Boolean(value) => Some(value),
+        .and_then(|option| match &option.value {
+            ResolvedValue::String(value) => Some((*value).to_owned()),
             _ => None,
         })
 }
 
-fn channel_named(command: &CommandInteraction, name: &str) -> Option<PartialChannel> {
+fn option_integer(options: &[ResolvedOption<'_>], name: &str) -> Option<i64> {
+    options
+        .iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match &option.value {
+            ResolvedValue::Integer(value) => Some(*value),
+            _ => None,
+        })
+}
+
+fn option_boolean(options: &[ResolvedOption<'_>], name: &str) -> Option<bool> {
+    options
+        .iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match &option.value {
+            ResolvedValue::Boolean(value) => Some(*value),
+            _ => None,
+        })
+}
+
+fn option_channel(options: &[ResolvedOption<'_>], name: &str) -> Option<PartialChannel> {
+    options
+        .iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match &option.value {
+            ResolvedValue::Channel(channel) => Some((*channel).clone()),
+            _ => None,
+        })
+}
+
+/// The invoked subcommand and its options, for `/playlist <action> …`.
+fn subcommand<'a>(command: &'a CommandInteraction) -> Option<(&'a str, Vec<ResolvedOption<'a>>)> {
     command
         .data
         .options()
         .into_iter()
-        .find(|option| option.name == name)
-        .and_then(|option| match option.value {
-            ResolvedValue::Channel(channel) => Some((*channel).clone()),
+        .find_map(|option| match option.value {
+            ResolvedValue::SubCommand(options) => Some((option.name, options)),
             _ => None,
         })
+}
+
+fn playlist_name_option() -> CreateCommandOption {
+    CreateCommandOption::new(CommandOptionType::String, "name", "Playlist name")
+        .required(true)
+        .max_length(playlists::MAX_NAME_LEN as u16)
 }
 
 fn commands() -> Vec<CreateCommand> {
@@ -1141,6 +1410,58 @@ fn commands() -> Vec<CreateCommand> {
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "query", "What to search for")
                     .required(true),
+            ),
+        CreateCommand::new("playlist")
+            .description("Save the queue as a playlist and play it back")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "save",
+                    "Save the queue as a playlist",
+                )
+                .add_sub_option(playlist_name_option()),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "add",
+                    "Add a track to a playlist",
+                )
+                .add_sub_option(playlist_name_option())
+                .add_sub_option(CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "track",
+                    "Song, URL or playlist (omit to save what is playing)",
+                )),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "play",
+                    "Queue a saved playlist",
+                )
+                .add_sub_option(playlist_name_option()),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "show",
+                    "Show a playlist's tracks",
+                )
+                .add_sub_option(playlist_name_option()),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::SubCommand,
+                "list",
+                "List saved playlists",
+            ))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "delete",
+                    "Delete a saved playlist",
+                )
+                .add_sub_option(playlist_name_option()),
             ),
         CreateCommand::new("pause").description("Pause the current track"),
         CreateCommand::new("resume").description("Resume the current track"),
@@ -1323,5 +1644,30 @@ mod tests {
         // A song that starts with a control word is still a song.
         assert_eq!(super::control_for("stop this train"), None);
         assert_eq!(super::control_for("skip to my lou"), None);
+    }
+
+    #[test]
+    fn playlist_command_is_built_from_subcommands() {
+        let json = serde_json::to_value(super::commands()).expect("commands serialise");
+        let playlist = json
+            .as_array()
+            .expect("command list")
+            .iter()
+            .find(|command| command["name"] == "playlist")
+            .expect("playlist command must be registered");
+        let subs = playlist["options"].as_array().expect("subcommands");
+        let names: Vec<&str> = subs.iter().filter_map(|sub| sub["name"].as_str()).collect();
+        assert_eq!(names, ["save", "add", "play", "show", "list", "delete"]);
+        for sub in subs {
+            assert_eq!(sub["type"], 1, "every action must be a subcommand");
+        }
+        let add = subs
+            .iter()
+            .find(|sub| sub["name"] == "add")
+            .expect("add subcommand");
+        let options = add["options"].as_array().expect("add options");
+        assert_eq!(options[0]["name"], "name");
+        assert_eq!(options[0]["required"], true);
+        assert_eq!(options[1]["name"], "track");
     }
 }

@@ -9,6 +9,7 @@ use serenity::all::{ChannelId, Context, GuildId, UserId};
 use songbird::Songbird;
 use tracing::warn;
 
+use crate::playlists::SavedTrack;
 use crate::queue::{self, Queued, RequestedBy};
 use crate::{resolve, search};
 
@@ -274,6 +275,38 @@ async fn queue_request(
         message.push_str(&format!(" ({note})"));
     }
     Ok(message)
+}
+
+/// Queue a saved playlist, joining voice first when the bot is not connected.
+pub async fn play_saved(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    by: RequestedBy,
+    name: &str,
+    tracks: &[SavedTrack],
+) -> Result<String, String> {
+    if tracks.is_empty() {
+        return Err("That playlist is empty.".to_owned());
+    }
+    ensure_connected(ctx, songbird, guild_id, by.id).await?;
+    queue::clear_stop(guild_id).await;
+
+    for track in tracks {
+        queue::enqueue(
+            guild_id,
+            Queued {
+                source: queue::Source::Youtube(track.video_id.clone()),
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                duration: track.duration.map(Duration::from_secs),
+                requester: Some(by.clone()),
+            },
+        )
+        .await;
+    }
+    queue::ensure_playing(Arc::clone(songbird), guild_id).await;
+    Ok(format!("Added {} tracks · {name}", tracks.len()))
 }
 
 /// Queue one of the results of a `/search`, with its metadata already known.

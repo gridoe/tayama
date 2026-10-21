@@ -27,6 +27,10 @@ local range proxy, so there is no external service and no ffmpeg.
   queue runs out (`/stop` ends the session instead of starting the radio).
 - `/teardown` undoes it: the panel goes, the channel stops being managed, and
   `delete_channel:true` removes the channel as well.
+- `/playlist save name:<name>` keeps the current queue under a name;
+  `/playlist play`, `add`, `show`, `list` and `delete` manage it. Playlists are
+  per guild, hold up to 200 YouTube tracks, and live in `playlists.json`, so they
+  survive restarts.
 - Requests can also be typed in the channel: a song name queues the best match,
   `!song name` opens a picker with the top ten results, and
   `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
@@ -67,7 +71,7 @@ re-posts the panel if it is deleted and stops tracking it if the channel is.
 | `POC_FILE` | if set with `POC_VOICE_ID`, queues this file on ready |
 | `POC_SECONDS` | exit after N seconds (for measurement runs) |
 | `ENABLE_TEXT_REQUESTS` | `true` to enable the message intents, typed requests and the panel |
-| `POC_DATA_DIR` | where `settings.json` lives (default `/opt/beatpoc/data`) |
+| `POC_DATA_DIR` | where `settings.json` and `playlists.json` live (default `/opt/beatpoc/data`) |
 | `ALLOWED_ROLES` | comma-separated role ids allowed to control the bot (empty = everyone) |
 | `RUST_LOG` | `info` by default |
 
@@ -129,6 +133,7 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 | `src/proxy.rs` | ranged re-serving of YouTube streams |
 | `src/search.rs` | anonymous YouTube Music search and playlist lookup |
 | `src/settings.rs` | persisted per-guild settings |
+| `src/playlists.rs` | saved playlists, persisted as `playlists.json` |
 | `src/permissions.rs` | `ALLOWED_ROLES` gate |
 | `src/stats.rs` | RSS/CPU logging |
 
