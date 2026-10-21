@@ -18,7 +18,7 @@ pub struct Settings {
     pub guilds: HashMap<String, GuildSettings>,
 }
 
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct GuildSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_channel: Option<String>,
@@ -26,13 +26,29 @@ pub struct GuildSettings {
     pub panel_channel: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_message: Option<String>,
-    /// Whether a jump from the panel keeps the tracks it skips over.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub jump_keeps: bool,
+    /// Whether a jump from the panel drops the tracks it skips over (the
+    /// historic behaviour, so it is also the default).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub jump_skips: bool,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+impl Default for GuildSettings {
+    fn default() -> Self {
+        Self {
+            request_channel: None,
+            panel_channel: None,
+            panel_message: None,
+            jump_skips: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Serialises read-modify-write cycles within this process.
@@ -86,24 +102,24 @@ pub async fn set_request_channel(guild_id: GuildId, channel: Option<ChannelId>) 
     save(&settings)
 }
 
-/// Whether a panel jump should keep the tracks it skips over (default: drop).
-pub async fn jump_keeps(guild_id: GuildId) -> bool {
+/// Whether a panel jump drops the tracks it skips over (default: yes).
+pub async fn jump_skips(guild_id: GuildId) -> bool {
     let _guard = LOCK.lock().await;
     let settings = load();
     settings
         .guilds
         .get(&guild_id.get().to_string())
-        .is_some_and(|guild| guild.jump_keeps)
+        .is_none_or(|guild| guild.jump_skips)
 }
 
-pub async fn set_jump_keeps(guild_id: GuildId, keeps: bool) -> Result<()> {
+pub async fn set_jump_skips(guild_id: GuildId, skips: bool) -> Result<()> {
     let _guard = LOCK.lock().await;
     let mut settings = load();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
-    entry.jump_keeps = keeps;
+    entry.jump_skips = skips;
     save(&settings)
 }
 
@@ -211,7 +227,7 @@ mod tests {
         assert_eq!(guild.request_channel.as_deref(), Some("456"));
         assert!(guild.panel_channel.is_none());
         assert!(guild.panel_message.is_none());
-        assert!(!guild.jump_keeps);
+        assert!(guild.jump_skips);
     }
 
     #[test]
@@ -223,13 +239,13 @@ mod tests {
     #[test]
     fn jump_mode_survives_a_round_trip() {
         let guild = GuildSettings {
-            jump_keeps: true,
+            jump_skips: false,
             ..GuildSettings::default()
         };
         let json = serde_json::to_string(&guild).expect("serialise");
-        assert_eq!(json, r#"{"jump_keeps":true}"#);
+        assert_eq!(json, r#"{"jump_skips":false}"#);
         let back: GuildSettings = serde_json::from_str(&json).expect("parse");
-        assert!(back.jump_keeps);
+        assert!(!back.jump_skips);
     }
 
     #[test]
@@ -238,7 +254,7 @@ mod tests {
             request_channel: Some("1".to_owned()),
             panel_channel: Some("2".to_owned()),
             panel_message: Some("3".to_owned()),
-            jump_keeps: false,
+            jump_skips: true,
         };
         let json = serde_json::to_string(&guild).expect("serialise");
         let back: GuildSettings = serde_json::from_str(&json).expect("parse");

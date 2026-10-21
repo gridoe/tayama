@@ -234,7 +234,7 @@ impl EventHandler for Handler {
                 if looping { "Loop on" } else { "Loop off" }.to_owned()
             }),
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
-            Some(Control::JumpSongs) => change_jump_keeps(guild_id, None).await,
+            Some(Control::JumpSongs) => change_jump_mode(guild_id, None).await,
             Some(Control::Remove(position)) => actions::remove(guild_id, position).await,
             Some(Control::Move(from, to)) => actions::move_track(guild_id, from, to).await,
             Some(Control::SkipTo(position)) => match songbird::get(&ctx).await {
@@ -494,7 +494,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         }
         "loop" => actions::toggle_loop(guild_id).await,
         "shuffle" => actions::shuffle(guild_id).await,
-        "jumpsongs" => change_jump_keeps(guild_id, boolean_named(&command, "enabled")).await,
+        "jumpsongs" => change_jump_mode(guild_id, boolean_named(&command, "enabled")).await,
         "back" => match queue::back(guild_id).await {
             Some(title) => Ok(format!("⏮️ Playing previous: **{title}**")),
             None => Err("There is no previous track.".to_owned()),
@@ -539,23 +539,23 @@ async fn short_queue(guild_id: GuildId) -> String {
     }
 }
 
-/// `/jumpsongs` and the `jumpsongs` word: flip what a panel jump does, or set it
-/// explicitly when the slash command carries a value.
-async fn change_jump_keeps(
+/// `/jumpsongs` and the `jumpsongs` word: turn skipping on or off for panel
+/// jumps, or set it explicitly when the slash command carries a value.
+async fn change_jump_mode(
     guild_id: GuildId,
     enabled: Option<bool>,
 ) -> Result<String, String> {
     let enabled = match enabled {
         Some(enabled) => enabled,
-        None => !settings::jump_keeps(guild_id).await,
+        None => !settings::jump_skips(guild_id).await,
     };
-    settings::set_jump_keeps(guild_id, enabled)
+    settings::set_jump_skips(guild_id, enabled)
         .await
         .map_err(|err| format!("could not save that setting: {err}"))?;
     Ok(if enabled {
-        "Jump keeps the tracks in between.".to_owned()
+        "Jumps skip the tracks in between.".to_owned()
     } else {
-        "Jump skips the tracks in between.".to_owned()
+        "Jumps keep the tracks in between.".to_owned()
     })
 }
 
@@ -1159,7 +1159,7 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommand::new("loop").description("Toggle looping the current track"),
         CreateCommand::new("shuffle").description("Shuffle the queue"),
         CreateCommand::new("jumpsongs")
-            .description("Keep the tracks a panel jump skips over")
+            .description("Skip the tracks in between when jumping from the panel")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Boolean,
                 "enabled",

@@ -16,8 +16,8 @@ local range proxy, so there is no external service and no ffmpeg.
   continues down the list.
 - `/next <song>` puts something ahead of the queue; `/remove`, `/move` and
   `/skipto` edit it. `/skipto 4` plays the fourth queued track now but keeps the
-  ones it skips over. The panel's jump menu drops them unless `/jumpsongs` is on,
-  which makes a jump behave like `/skipto`. The setting is per guild and
+  ones it skips over. The panel's jump menu drops them by default; `/jumpsongs
+  off` makes a jump keep them (like `/skipto`). The setting is per guild and
   remembered across restarts.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.
   Everything else in that channel is deleted; the panel is edited in place.
@@ -31,7 +31,7 @@ local range proxy, so there is no external service and no ffmpeg.
   `!song name` opens a picker with the top ten results, and
   `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
   `remove 3`, `move 1 3` and `skipto 4` take 1-based queue positions, and
-  `jumpsongs` flips whether a panel jump keeps the tracks in between.
+  `jumpsongs` turns skipping on or off for the panel's jump menu.
   Feedback appears briefly inside the panel instead of as extra messages.
 
 ## The panel

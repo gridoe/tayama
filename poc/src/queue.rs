@@ -513,11 +513,11 @@ pub async fn back(guild_id: GuildId) -> Option<String> {
     Some(previous.title)
 }
 
-/// Play the entry at `index` next. `keep` decides what happens to the tracks
-/// queued before it: dropped (the classic jump) or left behind the target, in
-/// order, so a jump never loses anything (`/jumpsongs on`).
-pub async fn jump(guild_id: GuildId, index: usize, keep: bool) -> Result<String, String> {
-    if keep {
+/// Play the entry at `index` next. `skips` decides what happens to the tracks
+/// queued before it: dropped (the classic jump, `/jumpsongs on`) or left behind
+/// the target in order, so the jump loses nothing (`/jumpsongs off`).
+pub async fn jump(guild_id: GuildId, index: usize, skips: bool) -> Result<String, String> {
+    if !skips {
         let target = skip_to(guild_id, index).await?;
         return Ok(finish_jump(guild_id, target).await);
     }
@@ -951,17 +951,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn jump_drops_or_keeps_the_tracks_before_the_target() {
+    async fn jump_skips_or_keeps_the_tracks_before_the_target() {
         let guild = GuildId::new(9105);
         enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
-        let message = super::jump(guild, 2, false).await.unwrap();
+        let message = super::jump(guild, 2, true).await.unwrap();
         assert_eq!(message, "Jumped to · c");
         assert_eq!(titles(guild).await, ["c"]);
         forget(guild);
 
         let guild = GuildId::new(9106);
         enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
-        super::jump(guild, 2, true).await.unwrap();
+        super::jump(guild, 2, false).await.unwrap();
         assert_eq!(titles(guild).await, ["c", "a", "b"]);
         forget(guild);
     }
