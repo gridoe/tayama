@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use serenity::all::{
     ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, ComponentInteraction,
-    ComponentInteractionDataKind, Context, CreateActionRow, CreateAllowedMentions, CreateCommand,
-    CreateCommandOption, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
-    CreateSelectMenuOption, EditInteractionResponse, EventHandler, GatewayIntents, GuildChannel,
-    GuildId, Interaction, Message, MessageFlags, MessageId, PartialChannel, Permissions, Ready,
-    ResolvedValue, UserId,
+    ButtonStyle, ComponentInteractionDataKind, Context, CreateActionRow, CreateAllowedMentions,
+    CreateButton, CreateCommand, CreateCommandOption, CreateMessage, CreateSelectMenu,
+    CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse, EditMessage, EventHandler,
+    GatewayIntents, GuildChannel, GuildId, Interaction, Message, MessageFlags, MessageId,
+    PartialChannel, Permissions, Ready, ResolvedValue, UserId,
 };
 use songbird::SerenityInit;
 use tracing::{error, info, warn};
@@ -134,7 +134,7 @@ impl EventHandler for Handler {
             Interaction::Command(command) => handle_command(&ctx, command).await,
             Interaction::Component(component) => {
                 if component.data.custom_id.starts_with("search:") {
-                    handle_search_pick(&ctx, &component).await;
+                    handle_search_component(&ctx, &component).await;
                 } else {
                     panel::handle_component(&ctx, &component).await;
                 }
@@ -504,7 +504,7 @@ async fn open_search_from_text(
 
     let builder = CreateMessage::new()
         .content(format!("**Search** · {query}"))
-        .components(vec![search_menu(&hits)])
+        .components(search_components(&hits))
         .allowed_mentions(CreateAllowedMentions::new());
     match channel_id.send_message(&ctx.http, builder).await {
         Ok(message) => {
@@ -551,7 +551,7 @@ async fn search_command(ctx: &Context, command: &CommandInteraction) {
 
     let builder = EditInteractionResponse::new()
         .content(format!("**Search** · {query}"))
-        .components(vec![search_menu(&hits)]);
+        .components(search_components(&hits));
     match command.edit_response(&ctx.http, builder).await {
         Ok(message) => {
             SEARCHES.retain(|_, session| session.at.elapsed() < SEARCH_TTL);
@@ -567,7 +567,7 @@ async fn search_command(ctx: &Context, command: &CommandInteraction) {
     }
 }
 
-fn search_menu(hits: &[search::SongHit]) -> CreateActionRow {
+fn search_components(hits: &[search::SongHit]) -> Vec<CreateActionRow> {
     let options = hits
         .iter()
         .take(25)
@@ -590,10 +590,17 @@ fn search_menu(hits: &[search::SongHit]) -> CreateActionRow {
             option
         })
         .collect();
-    CreateActionRow::SelectMenu(
-        CreateSelectMenu::new("search:pick", CreateSelectMenuKind::String { options })
-            .placeholder("Choose a track to queue"),
-    )
+    vec![
+        CreateActionRow::SelectMenu(
+            CreateSelectMenu::new("search:pick", CreateSelectMenuKind::String { options })
+                .placeholder("Choose a track to queue"),
+        ),
+        CreateActionRow::Buttons(vec![
+            CreateButton::new("search:cancel")
+                .label("Cancel")
+                .style(ButtonStyle::Secondary),
+        ]),
+    ]
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -606,19 +613,97 @@ fn clip(text: &str, limit: usize) -> String {
     out
 }
 
-/// A track was chosen from a `/search` picker.
-async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
+/// Edit or delete a picker. A picker opened with `!` is an ordinary channel
+/// message, and Discord's interaction-response endpoints only address ephemeral
+/// replies, so real messages go through the channel API.
+async fn edit_picker(
+    ctx: &Context,
+    component: &ComponentInteraction,
+    ephemeral: bool,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    content: impl Into<String>,
+) {
+    let content = content.into();
+    if ephemeral {
+        let builder = EditInteractionResponse::new().content(content);
+        if let Err(err) = component.edit_response(&ctx.http, builder).await {
+            warn!(error = %err, "could not edit the ephemeral picker");
+        }
+    } else {
+        let builder = EditMessage::new()
+            .content(content)
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Err(err) = channel_id
+            .edit_message(&ctx.http, message_id, builder)
+            .await
+        {
+            warn!(error = %err, "could not edit the picker message");
+        }
+    }
+}
+
+async fn delete_picker(
+    ctx: &Context,
+    component: &ComponentInteraction,
+    ephemeral: bool,
+    channel_id: ChannelId,
+    message_id: MessageId,
+) {
+    let result = if ephemeral {
+        component.delete_response(&ctx.http).await
+    } else {
+        channel_id.delete_message(&ctx.http, message_id).await
+    };
+    if let Err(err) = result {
+        warn!(error = %err, "could not remove the picker");
+    }
+}
+
+fn forget_picker(channel_id: ChannelId, message_id: MessageId) {
+    SEARCHES.remove(&message_id);
+    let current = PICKERS.get(&channel_id).is_some_and(|id| *id == message_id);
+    if current {
+        PICKERS.remove(&channel_id);
+    }
+}
+
+/// A choice or a cancel from a `/search` or `!query` picker.
+async fn handle_search_component(ctx: &Context, component: &ComponentInteraction) {
     let Some(guild_id) = component.guild_id else {
         return;
     };
-    if component.defer(&ctx.http).await.is_err() {
+    let ephemeral = component
+        .message
+        .flags
+        .is_some_and(|flags| flags.contains(MessageFlags::EPHEMERAL));
+    let channel_id = component.channel_id;
+    let message_id = component.message.id;
+
+    if let Err(err) = component.defer(&ctx.http).await {
+        warn!(error = %err, "could not acknowledge a search interaction");
         return;
     }
 
     if !permissions::allowed_member(component.member.as_ref()) {
-        let builder = EditInteractionResponse::new()
-            .content("You don't have permission to use this bot.");
-        let _ = component.edit_response(&ctx.http, builder).await;
+        edit_picker(
+            ctx,
+            component,
+            ephemeral,
+            channel_id,
+            message_id,
+            "You don't have permission to use this bot.",
+        )
+        .await;
+        return;
+    }
+
+    if component.data.custom_id == "search:cancel" {
+        forget_picker(channel_id, message_id);
+        delete_picker(ctx, component, ephemeral, channel_id, message_id).await;
+        return;
+    }
+    if component.data.custom_id != "search:pick" {
         return;
     }
 
@@ -649,8 +734,15 @@ async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
     });
 
     let Some(songbird) = songbird::get(ctx).await else {
-        let builder = EditInteractionResponse::new().content("Voice subsystem is not ready.");
-        let _ = component.edit_response(&ctx.http, builder).await;
+        edit_picker(
+            ctx,
+            component,
+            ephemeral,
+            channel_id,
+            message_id,
+            "Voice subsystem is not ready.",
+        )
+        .await;
         return;
     };
 
@@ -673,18 +765,12 @@ async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
         Ok(text) => {
             // Confirm in place, then close the sheet: nothing about the search
             // outlives the choice.
-            let builder = EditInteractionResponse::new().content(text);
-            let _ = component.edit_response(&ctx.http, builder).await;
+            edit_picker(ctx, component, ephemeral, channel_id, message_id, text).await;
+            forget_picker(channel_id, message_id);
             panel::refresh_now(guild_id).await;
 
             let component = component.clone();
             let http = ctx.http.clone();
-            let channel_id = component.channel_id;
-            let message_id = component.message.id;
-            let ephemeral = component
-                .message
-                .flags
-                .is_some_and(|flags| flags.contains(MessageFlags::EPHEMERAL));
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 if ephemeral {
@@ -696,8 +782,15 @@ async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
         }
         // Keep the picker so the user can retry once they have joined voice.
         Err(text) => {
-            let builder = EditInteractionResponse::new().content(format!("⚠️ {text}"));
-            let _ = component.edit_response(&ctx.http, builder).await;
+            edit_picker(
+                ctx,
+                component,
+                ephemeral,
+                channel_id,
+                message_id,
+                format!("⚠️ {text}"),
+            )
+            .await;
         }
     }
 }
@@ -979,15 +1072,19 @@ mod tests {
             hit("Hana ni Natte", "Ryokuoushoku Shakai", "3:44"),
             hit("Bling-Bang-Bang-Born", "", ""),
         ];
-        let row = super::search_menu(&hits);
-        let json = serde_json::to_value(&row).expect("menu serialises");
-        let select = &json["components"][0];
+        let rows = super::search_components(&hits);
+        let json = serde_json::to_value(&rows).expect("menu serialises");
+        assert_eq!(json.as_array().map(Vec::len), Some(2), "picker + cancel");
+        let select = &json[0]["components"][0];
         assert_eq!(select["custom_id"], "search:pick");
         let options = select["options"].as_array().expect("options");
         assert_eq!(options.len(), 2);
         assert_eq!(options[0]["value"], "id13");
         assert_eq!(options[0]["description"], "Ryokuoushoku Shakai · 3:44");
         assert!(options[1].get("description").is_none());
+        let cancel = &json[1]["components"][0];
+        assert_eq!(cancel["custom_id"], "search:cancel");
+        assert_eq!(cancel["label"], "Cancel");
     }
 
     #[test]

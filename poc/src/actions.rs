@@ -179,10 +179,13 @@ async fn ensure_connected(
 
 pub async fn skip(guild_id: GuildId) -> Result<String, String> {
     match queue::current_handle(guild_id).await {
-        Some(handle) => handle
-            .stop()
-            .map(|()| "Skipped.".to_owned())
-            .map_err(|err| err.to_string()),
+        Some(handle) => {
+            handle.stop().map_err(|err| err.to_string())?;
+            // Drop the card metadata now; the panel shows the next track while
+            // its stream is still being prepared.
+            queue::clear_current_track(guild_id).await;
+            Ok("Skipped.".to_owned())
+        }
         None => Err("Nothing is playing.".to_owned()),
     }
 }

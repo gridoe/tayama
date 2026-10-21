@@ -195,6 +195,12 @@ pub async fn current_handle(guild_id: GuildId) -> Option<TrackHandle> {
     state_for(guild_id).current.lock().await.clone()
 }
 
+/// Forget the current track's card metadata while its (stopped) handle is still
+/// around, so the panel can show the next track immediately.
+pub async fn clear_current_track(guild_id: GuildId) {
+    *state_for(guild_id).current_track.lock().await = None;
+}
+
 /// Forget the current track without touching the queue.
 pub async fn reset_current(guild_id: GuildId) {
     let state = state_for(guild_id);
@@ -401,6 +407,7 @@ pub async fn jump(guild_id: GuildId, index: usize) -> Result<String, String> {
     if let Some(handle) = current_handle(guild_id).await {
         let _ = handle.stop();
     }
+    clear_current_track(guild_id).await;
     Ok(format!("Jumped to · {}", target.title))
 }
 

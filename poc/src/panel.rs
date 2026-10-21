@@ -76,6 +76,8 @@ struct Flash {
 
 struct View {
     current: Option<Current>,
+    /// The card is showing the next queued track while its stream is prepared.
+    loading: bool,
     position: Duration,
     paused: bool,
     looping: bool,
@@ -556,8 +558,29 @@ fn start_ticker() {
 
 async fn view(guild_id: GuildId) -> View {
     let snapshot = queue::snapshot(guild_id).await;
+
+    // Between a skip and the next stream becoming ready the current track is
+    // gone but the queue already knows what comes next: show that immediately.
+    let (current, loading) = match snapshot.current {
+        Some(current) => (Some(current), false),
+        None => match snapshot.queue.first() {
+            Some(next) => (
+                Some(Current {
+                    title: next.title.clone(),
+                    artist: next.artist.clone(),
+                    duration: next.duration,
+                    requester: next.requester.clone(),
+                    video_id: next.source.video_id().map(str::to_owned),
+                }),
+                true,
+            ),
+            None => (None, false),
+        },
+    };
+
     View {
-        current: snapshot.current,
+        current,
+        loading,
         // Quantised so the payload only changes when the clock visibly moves.
         position: Duration::from_secs(snapshot.position.as_secs() / POSITION_QUANTUM * POSITION_QUANTUM),
         paused: snapshot.paused,
@@ -596,18 +619,22 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             {
                 description.push_str(&format!("**{}**\n\n", truncate(artist, 70)));
             }
-            if let Some(duration) = current.duration {
-                description.push_str(&bar(view.position, duration));
-                description.push('\n');
+            if view.loading {
+                description.push_str("-# Loading");
+            } else {
+                if let Some(duration) = current.duration {
+                    description.push_str(&bar(view.position, duration));
+                    description.push('\n');
+                }
+                let mut meta = vec![queue::format_clock(view.position)];
+                if let Some(duration) = current.duration {
+                    meta.push(queue::format_clock(duration));
+                }
+                if let Some(requester) = &current.requester {
+                    meta.push(format!("@{}", truncate(&requester.name, 20)));
+                }
+                description.push_str(&format!("-# {}", meta.join(" · ")));
             }
-            let mut meta = vec![queue::format_clock(view.position)];
-            if let Some(duration) = current.duration {
-                meta.push(queue::format_clock(duration));
-            }
-            if let Some(requester) = &current.requester {
-                meta.push(format!("@{}", truncate(&requester.name, 20)));
-            }
-            description.push_str(&format!("-# {}", meta.join(" · ")));
         }
         None => description.push_str(
             "Type a song name to add it to the queue.\n-# Start with ! to pick from search results.",
@@ -887,6 +914,7 @@ mod tests {
     fn sample(current: Option<Current>, paused: bool) -> View {
         View {
             current,
+            loading: false,
             position: Duration::from_secs(80),
             paused,
             looping: false,
@@ -973,6 +1001,18 @@ mod tests {
             "the title links to the track"
         );
         assert_eq!(embed["footer"]["text"], "Tamaya · Loop off · Autoplay off");
+    }
+
+    #[test]
+    fn loading_card_names_the_next_track_without_a_bar() {
+        let mut view = sample(Some(current(Some("abc"))), false);
+        view.loading = true;
+        let embed = embed_json(&view);
+        let description = embed["description"].as_str().unwrap_or_default();
+        assert!(description.contains("**Ryokuoushoku Shakai**"));
+        assert!(description.contains("-# Loading"));
+        assert!(!description.contains(FILLED));
+        assert_eq!(embed["title"], "Hana ni Natte");
     }
 
     #[test]
