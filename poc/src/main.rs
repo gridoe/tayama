@@ -584,13 +584,27 @@ async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
         }
     };
 
-    let content = match result {
-        Ok(text) => text,
-        Err(text) => format!("⚠️ {text}"),
-    };
-    let builder = EditInteractionResponse::new().content(content);
-    let _ = component.edit_response(&ctx.http, builder).await;
-    panel::refresh_now(guild_id).await;
+    match result {
+        Ok(text) => {
+            // Confirm in place, then close the sheet: nothing about the search
+            // outlives the choice.
+            let builder = EditInteractionResponse::new().content(text);
+            let _ = component.edit_response(&ctx.http, builder).await;
+            panel::refresh_now(guild_id).await;
+
+            let component = component.clone();
+            let http = ctx.http.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                let _ = component.delete_response(&http).await;
+            });
+        }
+        // Keep the picker so the user can retry once they have joined voice.
+        Err(text) => {
+            let builder = EditInteractionResponse::new().content(format!("⚠️ {text}"));
+            let _ = component.edit_response(&ctx.http, builder).await;
+        }
+    }
 }
 
 async fn setup_command(
