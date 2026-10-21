@@ -502,40 +502,21 @@ async fn open_search_from_text(
         return;
     }
 
-    // Deliver privately: the picker goes to the searcher's DMs, so the channel
-    // stays panel-only and two people can search at once without seeing each
-    // other's results.
-    let dm = match user_id.create_dm_channel(&ctx.http).await {
-        Ok(channel) => channel.id,
-        Err(err) => {
-            warn!(error = %err, "could not open a DM for the search picker");
-            feedback(
-                ctx,
-                guild_id,
-                channel_id,
-                false,
-                "I can't DM you — use /search for a private picker.",
-            )
-            .await;
-            return;
-        }
-    };
-
     // A second search replaces this person's earlier picker, not anyone else's.
     let previous = PICKERS
         .iter()
-        .find(|entry| entry.value() == &(dm, user_id))
+        .find(|entry| entry.value() == &(channel_id, user_id))
         .map(|entry| *entry.key());
     if let Some(previous) = previous {
         PICKERS.remove(&previous);
-        let _ = dm.delete_message(&ctx.http, previous).await;
+        let _ = channel_id.delete_message(&ctx.http, previous).await;
     }
 
     let builder = CreateMessage::new()
         .content(format!("**Search** · {query}"))
         .components(search_components(&hits))
         .allowed_mentions(CreateAllowedMentions::new());
-    match dm.send_message(&ctx.http, builder).await {
+    match channel_id.send_message(&ctx.http, builder).await {
         Ok(message) => {
             SEARCHES.retain(|_, session| session.at.elapsed() < SEARCH_TTL);
             SEARCHES.insert(
@@ -547,26 +528,16 @@ async fn open_search_from_text(
                     at: Instant::now(),
                 },
             );
-            PICKERS.insert(message.id, (dm, user_id));
+            PICKERS.insert(message.id, (channel_id, user_id));
 
             let http = ctx.http.clone();
             let id = message.id;
             tokio::spawn(async move {
                 tokio::time::sleep(PICKER_TTL).await;
-                let _ = dm.delete_message(&http, id).await;
+                let _ = channel_id.delete_message(&http, id).await;
             });
         }
-        Err(err) => {
-            warn!(error = %err, "could not DM the search picker");
-            feedback(
-                ctx,
-                guild_id,
-                channel_id,
-                false,
-                "I can't DM you — use /search for a private picker.",
-            )
-            .await;
-        }
+        Err(err) => error!("could not post the search picker: {err}"),
     }
 }
 
@@ -726,8 +697,8 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         return;
     }
 
-    // The session carries the guild and owner: a DM picker has neither in the
-    // interaction itself.
+    // The session carries the guild, so a picker still knows where to queue
+    // even though the component itself has no guild context in some clients.
     let session = SEARCHES.get(&message_id).map(|session| {
         (session.guild_id, session.owner, session.hits.clone())
     });
