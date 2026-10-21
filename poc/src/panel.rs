@@ -317,11 +317,9 @@ pub async fn setup(
     ctx: &Context,
     guild_id: GuildId,
     channel: Option<ChannelId>,
-    voice: Option<ChannelId>,
     name: Option<String>,
 ) -> Result<String, String> {
     let existing = settings::panel(guild_id).await;
-    let previous_voice = settings::voice_channel(guild_id).await;
 
     let (channel_id, created) = match channel {
         Some(id) => {
@@ -379,19 +377,6 @@ pub async fn setup(
     settings::set_setup(guild_id, channel_id, message.id)
         .await
         .map_err(|err| format!("could not save the setup: {err}"))?;
-    if let Some(voice) = voice {
-        settings::set_voice_channel(guild_id, Some(voice))
-            .await
-            .map_err(|err| format!("could not save the voice channel: {err}"))?;
-        let changed = previous_voice != Some(voice);
-        if let Some(songbird) = songbird::get(ctx).await
-            && (songbird.get(guild_id).is_none() || changed)
-            && let Err(err) = songbird.join(guild_id, voice).await
-        {
-            warn!(%guild_id, %voice, error = %err, "could not join the configured voice channel");
-        }
-    }
-
     let panel = register(guild_id, channel_id, message.id);
     if let Some(payload) = payload {
         let mut inner = panel.inner.lock().await;
@@ -544,7 +529,7 @@ async fn verify(guild_id: GuildId) {
     }
 }
 
-/// Restore panels and voice connections after a restart, then start the ticker.
+/// Restore panels after a restart, then start the ticker.
 pub async fn restore(ctx: &Context) {
     let (name, avatar) = {
         let user = ctx.cache.current_user();
@@ -559,19 +544,6 @@ pub async fn restore(ctx: &Context) {
     for (guild_id, channel, message) in settings::panels().await {
         register(guild_id, channel, message);
         tokio::spawn(async move { verify(guild_id).await });
-    }
-
-    for (guild_id, voice) in settings::voice_channels().await {
-        let Some(songbird) = songbird::get(ctx).await else {
-            break;
-        };
-        if songbird.get(guild_id).is_some() {
-            continue;
-        }
-        match songbird.join(guild_id, voice).await {
-            Ok(_) => info!(%guild_id, %voice, "rejoined the configured voice channel"),
-            Err(err) => warn!(%guild_id, %voice, error = %err, "could not rejoin the voice channel"),
-        }
     }
 
     start_ticker();

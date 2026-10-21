@@ -41,8 +41,10 @@ only when the rendered payload changed (and never faster than once a second), so
 playing track updates its clock about every 5 s while idle costs no API calls.
 Control clicks bypass that gap, so the button flips as soon as the action lands.
 
-`/setup` options: `channel` (adopt an existing text channel), `voice` (join and
-rejoin this channel after restarts), `name` (default `music`). It is idempotent:
+`/setup` options: `channel` (adopt an existing text channel) and `name`
+(default `music`). There is no configured voice channel: the bot joins whoever
+asks for a song, and leaves again after the channel has been empty for fifteen
+minutes. It is idempotent:
 running it again repairs the panel instead of creating a second one. The bot
 re-posts the panel if it is deleted and stops tracking it if the channel is.
 
@@ -127,4 +129,4 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 - One managed channel and one panel per guild.
 - Queue and panel state are in memory; only channel/message/voice ids are persisted
   (autoplay resets to off after a restart).
-- No idle auto-leave: the bot stays in voice after the queue drains.
+- The bot leaves voice after 15 minutes alone; it never joins a channel on its own.

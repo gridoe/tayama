@@ -9,7 +9,7 @@ use serenity::all::{ChannelId, Context, GuildId, UserId};
 use songbird::Songbird;
 
 use crate::queue::{self, Queued, RequestedBy};
-use crate::{resolve, search, settings};
+use crate::{resolve, search};
 
 pub async fn join_voice(
     ctx: &Context,
@@ -165,17 +165,8 @@ async fn ensure_connected(
     if songbird.get(guild_id).is_some() {
         return Ok(());
     }
-    match settings::voice_channel(guild_id).await {
-        Some(voice) => {
-            songbird
-                .join(guild_id, voice)
-                .await
-                .map_err(|err| format!("could not join <#{voice}>: {err}"))?;
-        }
-        None => {
-            join_voice(ctx, songbird, guild_id, user_id).await?;
-        }
-    }
+    // Join the requester's channel: there is no configured default channel.
+    join_voice(ctx, songbird, guild_id, user_id).await?;
     Ok(())
 }
 

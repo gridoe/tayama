@@ -12,6 +12,7 @@ mod resolve;
 mod search;
 mod settings;
 mod stats;
+mod voice;
 
 use std::env;
 use std::sync::{Arc, LazyLock};
@@ -82,6 +83,7 @@ impl EventHandler for Handler {
         // Repost broken panels, rejoin configured voice channels, start the
         // reconciler that keeps the panel in step with playback.
         panel::restore(&ctx).await;
+        voice::spawn(ctx.clone());
 
         // Unattended path used by the measurement runs: join a fixed channel and
         // optionally queue a comma-separated list of sources.
@@ -394,9 +396,6 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             queue::drop_proxy(guild_id).await;
             queue::reset_current(guild_id).await;
             queue::forget(guild_id);
-            if let Err(err) = settings::set_voice_channel(guild_id, None).await {
-                warn!(%guild_id, %err, "could not clear the configured voice channel");
-            }
             match songbird.remove(guild_id).await {
                 Ok(()) => Ok("Left the voice channel.".to_owned()),
                 Err(err) => Err(format!("could not leave: {err}")),
@@ -847,23 +846,10 @@ async fn setup_command(
     }
 
     let channel = channel_named(command, "channel");
-    let voice = channel_named(command, "voice");
-    if let Some(voice) = &voice
-        && voice.kind != ChannelType::Voice
-    {
-        return Err("Pick a voice channel for `voice`.".to_owned());
-    }
     let name = string_named(command, "name").unwrap_or_default();
     let name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
 
-    panel::setup(
-        ctx,
-        guild_id,
-        channel.map(|channel| channel.id),
-        voice.map(|channel| channel.id),
-        name,
-    )
-    .await
+    panel::setup(ctx, guild_id, channel.map(|channel| channel.id), name).await
 }
 
 async fn teardown_command(
@@ -934,7 +920,17 @@ async fn respond(ctx: &Context, command: &CommandInteraction, message: impl Into
     let builder = EditInteractionResponse::new().content(message.into());
     if let Err(err) = command.edit_response(&ctx.http, builder).await {
         error!("could not answer an interaction: {err}");
+        return;
     }
+
+    // Ephemeral replies are only dismissed by hand, so clear simple answers
+    // after they have been read. The search picker manages its own lifetime.
+    let command = command.clone();
+    let http = ctx.http.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let _ = command.delete_response(&http).await;
+    });
 }
 
 async fn notify(ctx: &Context, channel_id: ChannelId, text: String, delete_after: u64) {
@@ -1003,14 +999,6 @@ fn commands() -> Vec<CreateCommand> {
                     "Use an existing text channel instead of creating one",
                 )
                 .channel_types(vec![ChannelType::Text]),
-            )
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::Channel,
-                    "voice",
-                    "Voice channel to join now and after restarts",
-                )
-                .channel_types(vec![ChannelType::Voice]),
             )
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
