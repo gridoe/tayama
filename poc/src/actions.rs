@@ -108,19 +108,7 @@ pub async fn request(
     by: RequestedBy,
     raw: &str,
 ) -> Result<String, String> {
-    if songbird.get(guild_id).is_none() {
-        match settings::voice_channel(guild_id).await {
-            Some(voice) => {
-                songbird
-                    .join(guild_id, voice)
-                    .await
-                    .map_err(|err| format!("could not join <#{voice}>: {err}"))?;
-            }
-            None => {
-                join_voice(ctx, songbird, guild_id, by.id).await?;
-            }
-        }
-    }
+    ensure_connected(ctx, songbird, guild_id, by.id).await?;
 
     let resolved = resolve_source(raw).await?;
     let title = resolved.title.clone();
@@ -137,6 +125,56 @@ pub async fn request(
     .await;
     queue::ensure_playing(Arc::clone(songbird), guild_id).await;
     Ok(format!("Added to queue · {title}"))
+}
+
+/// Queue one of the results of a `/search`, with its metadata already known.
+pub async fn request_hit(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    by: RequestedBy,
+    hit: search::SongHit,
+) -> Result<String, String> {
+    ensure_connected(ctx, songbird, guild_id, by.id).await?;
+
+    let title = hit.title.clone();
+    queue::enqueue(
+        guild_id,
+        Queued {
+            source: queue::Source::Youtube(hit.video_id),
+            title: title.clone(),
+            artist: (!hit.artist.trim().is_empty()).then_some(hit.artist),
+            duration: queue::parse_clock(&hit.duration),
+            requester: Some(by),
+        },
+    )
+    .await;
+    queue::ensure_playing(Arc::clone(songbird), guild_id).await;
+    Ok(format!("Added to queue · {title}"))
+}
+
+/// Join the configured voice channel, or the requester's, when not connected.
+async fn ensure_connected(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    user_id: UserId,
+) -> Result<(), String> {
+    if songbird.get(guild_id).is_some() {
+        return Ok(());
+    }
+    match settings::voice_channel(guild_id).await {
+        Some(voice) => {
+            songbird
+                .join(guild_id, voice)
+                .await
+                .map_err(|err| format!("could not join <#{voice}>: {err}"))?;
+        }
+        None => {
+            join_voice(ctx, songbird, guild_id, user_id).await?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn skip(guild_id: GuildId) -> Result<String, String> {

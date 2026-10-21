@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use serenity::all::{
-    ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, Context,
-    CreateCommand, CreateCommandOption, EditInteractionResponse, EventHandler, GatewayIntents,
-    GuildChannel, GuildId, Interaction, Message, MessageId, PartialChannel, Permissions, Ready,
-    ResolvedValue, UserId,
+    ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, ComponentInteraction,
+    ComponentInteractionDataKind, Context, CreateActionRow, CreateCommand, CreateCommandOption,
+    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse,
+    EventHandler, GatewayIntents, GuildChannel, GuildId, Interaction, Message, MessageId,
+    PartialChannel, Permissions, Ready, ResolvedValue, UserId,
 };
 use songbird::SerenityInit;
 use tracing::{error, info, warn};
@@ -32,6 +33,16 @@ use crate::queue::RequestedBy;
 /// Per-user cooldown for text-channel requests.
 static COOLDOWN: LazyLock<DashMap<UserId, Instant>> = LazyLock::new(DashMap::new);
 const COOLDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Results of a recent `/search`, keyed by the ephemeral message that carries
+/// the picker, so choosing a track needs no second lookup.
+struct SearchSession {
+    hits: Vec<search::SongHit>,
+    at: Instant,
+}
+
+static SEARCHES: LazyLock<DashMap<MessageId, SearchSession>> = LazyLock::new(DashMap::new);
+const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
 
 fn text_requests_enabled() -> bool {
     env::var("ENABLE_TEXT_REQUESTS")
@@ -112,7 +123,13 @@ impl EventHandler for Handler {
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         match interaction {
             Interaction::Command(command) => handle_command(&ctx, command).await,
-            Interaction::Component(component) => panel::handle_component(&ctx, &component).await,
+            Interaction::Component(component) => {
+                if component.data.custom_id.starts_with("search:") {
+                    handle_search_pick(&ctx, &component).await;
+                } else {
+                    panel::handle_component(&ctx, &component).await;
+                }
+            }
             _ => {}
         }
     }
@@ -322,6 +339,12 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         return;
     }
 
+    // Search answers with a picker, not a list of links, and needs no voice.
+    if command.data.name == "search" {
+        search_command(ctx, &command).await;
+        return;
+    }
+
     let Some(songbird) = songbird::get(ctx).await else {
         respond(ctx, &command, "⚠️ Voice subsystem is not ready.").await;
         return;
@@ -360,7 +383,6 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
                 actions::request(ctx, &songbird, guild_id, requested_by(&command), raw).await
             }
         }
-        "search" => search_tracks(&command).await,
         "pause" => actions::pause(guild_id).await,
         "resume" => actions::resume(guild_id).await,
         "skip" => actions::skip(guild_id).await,
@@ -421,33 +443,154 @@ async fn short_queue(guild_id: GuildId) -> String {
     }
 }
 
-async fn search_tracks(command: &CommandInteraction) -> Result<String, String> {
+/// `/search` replies with one quiet line and a picker; choosing a track queues it.
+async fn search_command(ctx: &Context, command: &CommandInteraction) {
     let query = string_named(command, "query").unwrap_or_default();
-    let query = query.trim();
+    let query = query.trim().to_owned();
     if query.is_empty() {
-        return Err("Usage: /search <words>".to_owned());
+        respond(ctx, command, "⚠️ Usage: /search <words>").await;
+        return;
     }
 
-    let hits = search::search_songs(query, 5)
-        .await
-        .map_err(|err| format!("search failed: {err}"))?;
+    let hits = match search::search_songs(&query, 10).await {
+        Ok(hits) => hits,
+        Err(err) => {
+            respond(ctx, command, format!("⚠️ search failed: {err}")).await;
+            return;
+        }
+    };
     if hits.is_empty() {
-        return Err(format!("No results for `{query}`."));
+        respond(ctx, command, format!("⚠️ No results for “{query}”.")).await;
+        return;
     }
 
-    let mut message = format!("**YouTube Music — `{query}`**\n");
-    for (index, hit) in hits.iter().enumerate() {
-        message.push_str(&format!(
-            "{}. [{}](https://www.youtube.com/watch?v={}) — {} [{}]\n",
-            index + 1,
-            hit.title,
-            hit.video_id,
-            hit.artist,
-            hit.duration
-        ));
+    let builder = EditInteractionResponse::new()
+        .content(format!("**Search** · {query}"))
+        .components(vec![search_menu(&hits)]);
+    match command.edit_response(&ctx.http, builder).await {
+        Ok(message) => {
+            SEARCHES.retain(|_, session| session.at.elapsed() < SEARCH_TTL);
+            SEARCHES.insert(
+                message.id,
+                SearchSession {
+                    hits,
+                    at: Instant::now(),
+                },
+            );
+        }
+        Err(err) => error!("could not show the search results: {err}"),
     }
-    message.push_str("\nUse `/play <link>` to queue one.");
-    Ok(message)
+}
+
+fn search_menu(hits: &[search::SongHit]) -> CreateActionRow {
+    let options = hits
+        .iter()
+        .take(25)
+        .map(|hit| {
+            let mut option =
+                CreateSelectMenuOption::new(clip(&hit.title, 100), hit.video_id.clone());
+            let mut description = String::new();
+            if !hit.artist.trim().is_empty() {
+                description.push_str(hit.artist.trim());
+            }
+            if !hit.duration.trim().is_empty() {
+                if !description.is_empty() {
+                    description.push_str(" · ");
+                }
+                description.push_str(hit.duration.trim());
+            }
+            if !description.is_empty() {
+                option = option.description(clip(&description, 100));
+            }
+            option
+        })
+        .collect();
+    CreateActionRow::SelectMenu(
+        CreateSelectMenu::new("search:pick", CreateSelectMenuKind::String { options })
+            .placeholder("Choose a track to queue"),
+    )
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// A track was chosen from a `/search` picker.
+async fn handle_search_pick(ctx: &Context, component: &ComponentInteraction) {
+    let Some(guild_id) = component.guild_id else {
+        return;
+    };
+    if component.defer(&ctx.http).await.is_err() {
+        return;
+    }
+
+    if !permissions::allowed_member(component.member.as_ref()) {
+        let builder = EditInteractionResponse::new()
+            .content("You don't have permission to use this bot.");
+        let _ = component.edit_response(&ctx.http, builder).await;
+        return;
+    }
+
+    let video_id = match &component.data.kind {
+        ComponentInteractionDataKind::StringSelect { values } => values.first().cloned(),
+        _ => None,
+    };
+    let Some(video_id) = video_id else {
+        return;
+    };
+
+    let by = RequestedBy {
+        id: component
+            .member
+            .as_ref()
+            .map_or(component.user.id, |member| member.user.id),
+        name: component.member.as_ref().map_or_else(
+            || component.user.name.clone(),
+            |member| member.display_name().to_owned(),
+        ),
+    };
+    let hit = SEARCHES.get(&component.message.id).and_then(|session| {
+        session
+            .hits
+            .iter()
+            .find(|hit| hit.video_id == video_id)
+            .cloned()
+    });
+
+    let Some(songbird) = songbird::get(ctx).await else {
+        let builder = EditInteractionResponse::new().content("Voice subsystem is not ready.");
+        let _ = component.edit_response(&ctx.http, builder).await;
+        return;
+    };
+
+    let result = match hit {
+        Some(hit) => actions::request_hit(ctx, &songbird, guild_id, by, hit).await,
+        // The picker outlived its session: resolve the chosen id directly.
+        None => {
+            actions::request(
+                ctx,
+                &songbird,
+                guild_id,
+                by,
+                &format!("https://www.youtube.com/watch?v={video_id}"),
+            )
+            .await
+        }
+    };
+
+    let content = match result {
+        Ok(text) => text,
+        Err(text) => format!("⚠️ {text}"),
+    };
+    let builder = EditInteractionResponse::new().content(content);
+    let _ = component.edit_response(&ctx.http, builder).await;
+    panel::refresh_now(guild_id).await;
 }
 
 async fn setup_command(
@@ -632,7 +775,7 @@ fn commands() -> Vec<CreateCommand> {
                 .required(true),
             ),
         CreateCommand::new("search")
-            .description("Search YouTube Music and list the top results")
+            .description("Search YouTube Music and pick a result to queue")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "query", "What to search for")
                     .required(true),
@@ -706,4 +849,43 @@ async fn main() -> anyhow::Result<()> {
     info!("starting bot");
     client.start().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::search::SongHit;
+
+    fn hit(title: &str, artist: &str, duration: &str) -> SongHit {
+        SongHit {
+            video_id: format!("id{}", title.len()),
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            duration: duration.to_owned(),
+        }
+    }
+
+    #[test]
+    fn search_menu_passes_video_ids_as_values() {
+        let hits = vec![
+            hit("Hana ni Natte", "Ryokuoushoku Shakai", "3:44"),
+            hit("Bling-Bang-Bang-Born", "", ""),
+        ];
+        let row = super::search_menu(&hits);
+        let json = serde_json::to_value(&row).expect("menu serialises");
+        let select = &json["components"][0];
+        assert_eq!(select["custom_id"], "search:pick");
+        let options = select["options"].as_array().expect("options");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0]["value"], "id13");
+        assert_eq!(options[0]["description"], "Ryokuoushoku Shakai · 3:44");
+        assert!(options[1].get("description").is_none());
+    }
+
+    #[test]
+    fn long_labels_are_clipped_to_discord_limits() {
+        let long = "a".repeat(160);
+        assert_eq!(super::clip(&long, 100).chars().count(), 100);
+        assert!(super::clip(&long, 100).ends_with('…'));
+        assert_eq!(super::clip("short", 100), "short");
+    }
 }

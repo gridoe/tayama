@@ -10,7 +10,8 @@ local range proxy, so there is no external service and no ffmpeg.
 
 - Connects with `serenity`, joins voice with `songbird` (DAVE-capable).
 - Sources: local file, direct HTTP(S) audio URL, YouTube / YouTube Music URLs, and
-  YouTube Music search (`/play <words>`).
+  YouTube Music search (`/play <words>`), and `/search` opens a picker so a
+  result can be queued without copying a link.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.
   Everything else in that channel is deleted; the panel is edited in place.
 - Panel: previous / play-pause / next, then loop / autoplay / stop, plus a
