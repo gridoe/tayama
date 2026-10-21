@@ -109,6 +109,7 @@ pub async fn request(
     raw: &str,
 ) -> Result<String, String> {
     ensure_connected(ctx, songbird, guild_id, by.id).await?;
+    queue::clear_stop(guild_id).await;
 
     let resolved = resolve_source(raw).await?;
     let title = resolved.title.clone();
@@ -136,6 +137,7 @@ pub async fn request_hit(
     hit: search::SongHit,
 ) -> Result<String, String> {
     ensure_connected(ctx, songbird, guild_id, by.id).await?;
+    queue::clear_stop(guild_id).await;
 
     let title = hit.title.clone();
     queue::enqueue(
@@ -191,12 +193,11 @@ pub async fn skip(guild_id: GuildId) -> Result<String, String> {
 }
 
 pub async fn stop(guild_id: GuildId) -> Result<String, String> {
-    let state = queue::state_for(guild_id);
-    let _lock = state.play_lock.lock().await;
-    if queue::current_handle(guild_id).await.is_some() {
-        // Autoplay must not restart the session the user just ended.
-        queue::request_stop(guild_id).await;
-    }
+    // Take effect at once rather than queueing behind a track that is still
+    // being resolved: bump the token so that preparation stands down.
+    queue::bump_play_token(guild_id).await;
+    // Autoplay must not restart the session the user just ended.
+    queue::request_stop(guild_id).await;
     queue::clear(guild_id).await;
     if let Some(handle) = queue::current_handle(guild_id).await {
         let _ = handle.stop();

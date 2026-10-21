@@ -140,6 +140,9 @@ pub struct GuildState {
     pub volume: Mutex<f32>,
     /// Continue with the YouTube Music radio when the queue runs out.
     pub autoplay: Mutex<bool>,
+    /// Bumped by `/stop`: a track that was already being prepared must not
+    /// start after the user asked for silence.
+    pub play_token: Mutex<u64>,
     /// Set by `/stop` so autoplay cannot resurrect a session the user ended.
     pub stop_requested: Mutex<bool>,
     pub proxy: Mutex<Option<proxy::Proxy>>,
@@ -155,6 +158,7 @@ impl Default for GuildState {
             current_track: Mutex::new(None),
             volume: Mutex::new(1.0),
             autoplay: Mutex::new(false),
+            play_token: Mutex::new(0),
             stop_requested: Mutex::new(false),
             proxy: Mutex::new(None),
         }
@@ -270,6 +274,19 @@ pub async fn toggle_autoplay(guild_id: GuildId) -> bool {
 /// Remember that the user asked for silence, so the radio does not restart.
 pub async fn request_stop(guild_id: GuildId) {
     *state_for(guild_id).stop_requested.lock().await = true;
+}
+
+/// A new request cancels the silence left behind by `/stop`.
+pub async fn clear_stop(guild_id: GuildId) {
+    *state_for(guild_id).stop_requested.lock().await = false;
+}
+
+/// Ask any in-flight track preparation to stand down; returns the new token.
+pub async fn bump_play_token(guild_id: GuildId) -> u64 {
+    let state = state_for(guild_id);
+    let mut token = state.play_token.lock().await;
+    *token += 1;
+    *token
 }
 
 /// Queue a few related tracks so playback continues after the queue empties.
@@ -508,6 +525,9 @@ pub async fn ensure_playing(songbird: Arc<Songbird>, guild_id: GuildId) {
 /// Plays the next queued track, skipping any that cannot be prepared.
 pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
     let state = state_for(guild_id);
+    // Remember which "run" this is; a stop bumps the token and makes this run
+    // drop whatever it had already begun preparing.
+    let token = *state.play_token.lock().await;
 
     loop {
         let next = state.queue.lock().await.pop_front();
@@ -534,11 +554,22 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
 
         match build_input(&track).await {
             Ok(prepared) => {
+                if *state.play_token.lock().await != token {
+                    info!(%guild_id, "stop overtook a prepared track; dropping it");
+                    return;
+                }
                 let volume = *state.volume.lock().await;
                 let handle = {
                     let mut call = call_lock.lock().await;
                     call.play_input(prepared.input)
                 };
+                if *state.play_token.lock().await != token {
+                    let _ = handle.stop();
+                    *state.current.lock().await = None;
+                    *state.current_track.lock().await = None;
+                    info!(%guild_id, "stop overtook a started track; stopping it");
+                    return;
+                }
                 let _ = handle.set_volume(volume);
 
                 // Advance when this track ends. The handler spawns instead of
