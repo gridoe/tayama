@@ -39,6 +39,9 @@ const COOLDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// the picker, so choosing a track needs no second lookup.
 struct SearchSession {
     hits: Vec<search::SongHit>,
+    /// The guild the search was asked from; a DM picker has no guild context.
+    guild_id: GuildId,
+    owner: UserId,
     at: Instant,
 }
 
@@ -49,8 +52,9 @@ const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
 /// the best match, `!text` opens the picker. Song titles almost never start
 /// with a bang, so this steals practically nothing from normal requests.
 const SEARCH_PREFIX: char = '!';
-/// The picker currently open per channel, so a new one replaces it.
-static PICKERS: LazyLock<DashMap<ChannelId, MessageId>> = LazyLock::new(DashMap::new);
+/// Pickers currently open, keyed by message. Value is who opened it and where,
+/// so a new search only replaces that person's previous picker.
+static PICKERS: LazyLock<DashMap<MessageId, (ChannelId, UserId)>> = LazyLock::new(DashMap::new);
 const PICKER_TTL: Duration = Duration::from_secs(90);
 
 fn text_requests_enabled() -> bool {
@@ -217,7 +221,7 @@ impl EventHandler for Handler {
         };
 
         if let Some(query) = content.strip_prefix(SEARCH_PREFIX) {
-            open_search_from_text(&ctx, guild_id, channel_id, query).await;
+            open_search_from_text(&ctx, guild_id, channel_id, message.author.id, query).await;
             return;
         }
 
@@ -355,7 +359,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
 
     // Search answers with a picker, not a list of links, and needs no voice.
     if command.data.name == "search" {
-        search_command(ctx, &command).await;
+        search_command(ctx, &command, guild_id).await;
         return;
     }
 
@@ -463,6 +467,7 @@ async fn open_search_from_text(
     ctx: &Context,
     guild_id: GuildId,
     channel_id: ChannelId,
+    user_id: UserId,
     query: &str,
 ) {
     let query = query.trim();
@@ -497,39 +502,79 @@ async fn open_search_from_text(
         return;
     }
 
-    // One picker per channel: drop the previous one before showing this one.
-    if let Some((_, previous)) = PICKERS.remove(&channel_id) {
-        let _ = channel_id.delete_message(&ctx.http, previous).await;
+    // Deliver privately: the picker goes to the searcher's DMs, so the channel
+    // stays panel-only and two people can search at once without seeing each
+    // other's results.
+    let dm = match user_id.create_dm_channel(&ctx.http).await {
+        Ok(channel) => channel.id,
+        Err(err) => {
+            warn!(error = %err, "could not open a DM for the search picker");
+            feedback(
+                ctx,
+                guild_id,
+                channel_id,
+                false,
+                "I can't DM you — use /search for a private picker.",
+            )
+            .await;
+            return;
+        }
+    };
+
+    // A second search replaces this person's earlier picker, not anyone else's.
+    let previous = PICKERS
+        .iter()
+        .find(|entry| entry.value() == &(dm, user_id))
+        .map(|entry| *entry.key());
+    if let Some(previous) = previous {
+        PICKERS.remove(&previous);
+        let _ = dm.delete_message(&ctx.http, previous).await;
     }
 
     let builder = CreateMessage::new()
         .content(format!("**Search** · {query}"))
         .components(search_components(&hits))
         .allowed_mentions(CreateAllowedMentions::new());
-    match channel_id.send_message(&ctx.http, builder).await {
+    match dm.send_message(&ctx.http, builder).await {
         Ok(message) => {
             SEARCHES.retain(|_, session| session.at.elapsed() < SEARCH_TTL);
             SEARCHES.insert(
                 message.id,
                 SearchSession {
                     hits,
+                    guild_id,
+                    owner: user_id,
                     at: Instant::now(),
                 },
             );
-            PICKERS.insert(channel_id, message.id);
+            PICKERS.insert(message.id, (dm, user_id));
 
             let http = ctx.http.clone();
             let id = message.id;
             tokio::spawn(async move {
                 tokio::time::sleep(PICKER_TTL).await;
-                let _ = channel_id.delete_message(&http, id).await;
+                let _ = dm.delete_message(&http, id).await;
             });
         }
-        Err(err) => error!("could not post the search picker: {err}"),
+        Err(err) => {
+            warn!(error = %err, "could not DM the search picker");
+            feedback(
+                ctx,
+                guild_id,
+                channel_id,
+                false,
+                "I can't DM you — use /search for a private picker.",
+            )
+            .await;
+        }
     }
 }
 
-async fn search_command(ctx: &Context, command: &CommandInteraction) {
+async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: GuildId) {
+    let owner = command
+        .member
+        .as_ref()
+        .map_or(command.user.id, |member| member.user.id);
     let query = string_named(command, "query").unwrap_or_default();
     let query = query.trim().to_owned();
     if query.is_empty() {
@@ -559,6 +604,8 @@ async fn search_command(ctx: &Context, command: &CommandInteraction) {
                 message.id,
                 SearchSession {
                     hits,
+                    guild_id,
+                    owner,
                     at: Instant::now(),
                 },
             );
@@ -660,19 +707,13 @@ async fn delete_picker(
     }
 }
 
-fn forget_picker(channel_id: ChannelId, message_id: MessageId) {
+fn forget_picker(message_id: MessageId) {
     SEARCHES.remove(&message_id);
-    let current = PICKERS.get(&channel_id).is_some_and(|id| *id == message_id);
-    if current {
-        PICKERS.remove(&channel_id);
-    }
+    PICKERS.remove(&message_id);
 }
 
 /// A choice or a cancel from a `/search` or `!query` picker.
 async fn handle_search_component(ctx: &Context, component: &ComponentInteraction) {
-    let Some(guild_id) = component.guild_id else {
-        return;
-    };
     let ephemeral = component
         .message
         .flags
@@ -685,7 +726,31 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         return;
     }
 
-    if !permissions::allowed_member(component.member.as_ref()) {
+    // The session carries the guild and owner: a DM picker has neither in the
+    // interaction itself.
+    let session = SEARCHES.get(&message_id).map(|session| {
+        (session.guild_id, session.owner, session.hits.clone())
+    });
+    let Some((session_guild, owner, hits)) = session else {
+        edit_picker(
+            ctx,
+            component,
+            ephemeral,
+            channel_id,
+            message_id,
+            "That search has expired — run /search again.",
+        )
+        .await;
+        return;
+    };
+
+    let guild_id = component.guild_id.unwrap_or(session_guild);
+    let allowed = match component.guild_id {
+        Some(_) => permissions::allowed_member(component.member.as_ref()),
+        // In a DM only the person the picker belongs to may use it.
+        None => component.user.id == owner,
+    };
+    if !allowed {
         edit_picker(
             ctx,
             component,
@@ -699,7 +764,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
     }
 
     if component.data.custom_id == "search:cancel" {
-        forget_picker(channel_id, message_id);
+        forget_picker(message_id);
         delete_picker(ctx, component, ephemeral, channel_id, message_id).await;
         return;
     }
@@ -725,13 +790,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
             |member| member.display_name().to_owned(),
         ),
     };
-    let hit = SEARCHES.get(&component.message.id).and_then(|session| {
-        session
-            .hits
-            .iter()
-            .find(|hit| hit.video_id == video_id)
-            .cloned()
-    });
+    let hit = hits.into_iter().find(|hit| hit.video_id == video_id);
 
     let Some(songbird) = songbird::get(ctx).await else {
         edit_picker(
@@ -748,7 +807,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
 
     let result = match hit {
         Some(hit) => actions::request_hit(ctx, &songbird, guild_id, by, hit).await,
-        // The picker outlived its session: resolve the chosen id directly.
+        // Missing metadata: resolve the chosen id directly.
         None => {
             actions::request(
                 ctx,
@@ -766,7 +825,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
             // Confirm in place, then close the sheet: nothing about the search
             // outlives the choice.
             edit_picker(ctx, component, ephemeral, channel_id, message_id, text).await;
-            forget_picker(channel_id, message_id);
+            forget_picker(message_id);
             panel::refresh_now(guild_id).await;
 
             let component = component.clone();

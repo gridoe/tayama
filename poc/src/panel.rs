@@ -637,7 +637,7 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             }
         }
         None => description.push_str(
-            "Type a song name to add it to the queue.\n-# Start with ! to pick from search results.",
+            "Type a song name to add it to the queue.\n-# Start with ! to search privately.",
         ),
     }
     if let Some(flash) = &view.flash {
