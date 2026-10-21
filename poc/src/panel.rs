@@ -872,7 +872,10 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
             .to_owned())
         }
         Action::Stop => actions::stop(guild_id).await.map(|_| "Stopped".to_owned()),
-        Action::Jump(index) => queue::jump(guild_id, index).await,
+        Action::Jump(index) => {
+            let keep = settings::jump_keeps(guild_id).await;
+            queue::jump(guild_id, index, keep).await
+        }
     }
 }
 

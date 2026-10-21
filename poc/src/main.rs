@@ -234,6 +234,7 @@ impl EventHandler for Handler {
                 if looping { "Loop on" } else { "Loop off" }.to_owned()
             }),
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
+            Some(Control::JumpSongs) => change_jump_keeps(guild_id, None).await,
             Some(Control::Remove(position)) => actions::remove(guild_id, position).await,
             Some(Control::Move(from, to)) => actions::move_track(guild_id, from, to).await,
             Some(Control::SkipTo(position)) => match songbird::get(&ctx).await {
@@ -299,6 +300,7 @@ enum Control {
     Queue,
     Loop,
     Shuffle,
+    JumpSongs,
     Remove(usize),
     Move(usize, usize),
     SkipTo(usize),
@@ -335,6 +337,7 @@ fn control_for(text: &str) -> Option<Control> {
         "queue" | "q" => Some(Control::Queue),
         "loop" => Some(Control::Loop),
         "shuffle" => Some(Control::Shuffle),
+        "jumpsongs" => Some(Control::JumpSongs),
         _ => None,
     }
 }
@@ -491,6 +494,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         }
         "loop" => actions::toggle_loop(guild_id).await,
         "shuffle" => actions::shuffle(guild_id).await,
+        "jumpsongs" => change_jump_keeps(guild_id, boolean_named(&command, "enabled")).await,
         "back" => match queue::back(guild_id).await {
             Some(title) => Ok(format!("⏮️ Playing previous: **{title}**")),
             None => Err("There is no previous track.".to_owned()),
@@ -533,6 +537,26 @@ async fn short_queue(guild_id: GuildId) -> String {
         1 => "1 track queued.".to_owned(),
         count => format!("{count} tracks queued."),
     }
+}
+
+/// `/jumpsongs` and the `jumpsongs` word: flip what a panel jump does, or set it
+/// explicitly when the slash command carries a value.
+async fn change_jump_keeps(
+    guild_id: GuildId,
+    enabled: Option<bool>,
+) -> Result<String, String> {
+    let enabled = match enabled {
+        Some(enabled) => enabled,
+        None => !settings::jump_keeps(guild_id).await,
+    };
+    settings::set_jump_keeps(guild_id, enabled)
+        .await
+        .map_err(|err| format!("could not save that setting: {err}"))?;
+    Ok(if enabled {
+        "Jump keeps the tracks in between.".to_owned()
+    } else {
+        "Jump skips the tracks in between.".to_owned()
+    })
 }
 
 /// `/search` replies with one quiet line and a picker; choosing a track queues it.
@@ -1038,6 +1062,18 @@ fn integer_named(command: &CommandInteraction, name: &str) -> Option<i64> {
         })
 }
 
+fn boolean_named(command: &CommandInteraction, name: &str) -> Option<bool> {
+    command
+        .data
+        .options()
+        .into_iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match option.value {
+            ResolvedValue::Boolean(value) => Some(value),
+            _ => None,
+        })
+}
+
 fn channel_named(command: &CommandInteraction, name: &str) -> Option<PartialChannel> {
     command
         .data
@@ -1122,6 +1158,13 @@ fn commands() -> Vec<CreateCommand> {
             ),
         CreateCommand::new("loop").description("Toggle looping the current track"),
         CreateCommand::new("shuffle").description("Shuffle the queue"),
+        CreateCommand::new("jumpsongs")
+            .description("Keep the tracks a panel jump skips over")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Boolean,
+                "enabled",
+                "Omit to flip the current setting",
+            )),
         CreateCommand::new("back").description("Play the previous track"),
         CreateCommand::new("clear").description("Clear the queue without stopping playback"),
         CreateCommand::new("remove")
@@ -1271,6 +1314,12 @@ mod tests {
         assert_eq!(super::control_for("move 1"), None);
         assert_eq!(super::control_for("move 1 x"), None);
         assert_eq!(super::control_for("skipto one"), None);
+        assert_eq!(
+            super::control_for("jumpsongs"),
+            Some(super::Control::JumpSongs)
+        );
+        // `jump songs` is two words, so it is a request.
+        assert_eq!(super::control_for("jump songs"), None);
         // A song that starts with a control word is still a song.
         assert_eq!(super::control_for("stop this train"), None);
         assert_eq!(super::control_for("skip to my lou"), None);

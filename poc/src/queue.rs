@@ -513,9 +513,15 @@ pub async fn back(guild_id: GuildId) -> Option<String> {
     Some(previous.title)
 }
 
-/// Drop everything queued before `index`, then play that entry next. Returns its
-/// title so the panel can confirm the jump.
-pub async fn jump(guild_id: GuildId, index: usize) -> Result<String, String> {
+/// Play the entry at `index` next. `keep` decides what happens to the tracks
+/// queued before it: dropped (the classic jump) or left behind the target, in
+/// order, so a jump never loses anything (`/jumpsongs on`).
+pub async fn jump(guild_id: GuildId, index: usize, keep: bool) -> Result<String, String> {
+    if keep {
+        let target = skip_to(guild_id, index).await?;
+        return Ok(finish_jump(guild_id, target).await);
+    }
+
     let state = state_for(guild_id);
     let target = {
         let mut queue = state.queue.lock().await;
@@ -523,21 +529,23 @@ pub async fn jump(guild_id: GuildId, index: usize) -> Result<String, String> {
             return Err("That track is no longer queued.".to_owned());
         }
         let mut tail = queue.split_off(index);
-        let target = tail.pop_front();
+        let Some(target) = tail.pop_front() else {
+            return Err("That track is no longer queued.".to_owned());
+        };
         // The entries before the target were skipped on purpose.
         *queue = tail;
+        queue.push_front(target.clone());
         target
     };
-    let Some(target) = target else {
-        return Err("That track is no longer queued.".to_owned());
-    };
-    state.queue.lock().await.push_front(target.clone());
+    Ok(finish_jump(guild_id, target).await)
+}
 
+async fn finish_jump(guild_id: GuildId, target: Queued) -> String {
     if let Some(handle) = current_handle(guild_id).await {
         let _ = handle.stop();
     }
     clear_current_track(guild_id).await;
-    Ok(format!("Jumped to · {}", target.title))
+    format!("Jumped to · {}", target.title)
 }
 
 /// `3:45`, or `1:02:03` once a track is an hour long.
