@@ -1,4 +1,4 @@
-# Tamaya (beatpoc)
+# Tayama (beatpoc)
 
 Native Rust Discord music bot: one small process that replaces a Node.js bot +
 Lavalink (Java) on the Orange Pi.
@@ -29,9 +29,9 @@ One embed, up to three component rows, entirely derived from queue state:
 
 | state | accent | header |
 |---|---|---|
-| playing | Apple Music red `#FA233B` | `♪  Now Playing` |
-| paused | system orange `#FF9F0A` | `♪  Paused` |
-| idle | system grey `#8E8E93` | `♪  Tamaya` |
+| playing | Apple Music red `#FA233B` | `Now Playing` |
+| paused | system orange `#FF9F0A` | `Paused` |
+| idle | system grey `#8E8E93` | none — the footer signs the bot |
 
 The renderer lives in `src/panel.rs`; colours, glyphs, queue length and timings are
 constants at the top of that file. A reconciler ticks every 2 s and edits the panel

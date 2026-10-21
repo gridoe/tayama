@@ -100,7 +100,7 @@ fn http() -> Option<Arc<Http>> {
 fn bot_name() -> &'static str {
     IDENTITY
         .get()
-        .map_or("Tamaya", |identity| identity.name.as_str())
+        .map_or("Tayama", |identity| identity.name.as_str())
 }
 
 fn bot_avatar() -> Option<String> {
@@ -1000,7 +1000,7 @@ mod tests {
             embed["url"].as_str().unwrap_or_default().contains("abc"),
             "the title links to the track"
         );
-        assert_eq!(embed["footer"]["text"], "Tamaya · Loop off · Autoplay off");
+        assert_eq!(embed["footer"]["text"], "Tayama · Loop off · Autoplay off");
     }
 
     #[test]
@@ -1129,7 +1129,7 @@ mod tests {
         // The idle card is signed by the footer alone, so it carries no author.
         let idle = embed_json(&sample(None, false));
         assert!(idle.get("author").is_none());
-        assert_eq!(idle["footer"]["text"], "Tamaya");
+        assert_eq!(idle["footer"]["text"], "Tayama");
 
         let playing = embed_json(&sample(Some(current(None)), false));
         assert_eq!(playing["author"]["name"], "Now Playing");
@@ -1160,7 +1160,7 @@ mod tests {
         view.autoplay = true;
         assert_eq!(
             embed_json(&view)["footer"]["text"],
-            "Tamaya · Loop off · Autoplay on"
+            "Tayama · Loop off · Autoplay on"
         );
     }
 

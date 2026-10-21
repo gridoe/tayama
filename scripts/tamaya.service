@@ -1,6 +1,6 @@
 [Unit]
 Description=Tamaya Discord music bot
-Documentation=https://github.com/gridoe/tamaya
+Documentation=https://github.com/gridoe/tayama
 After=network-online.target
 Wants=network-online.target
 
