@@ -22,10 +22,9 @@ use serenity::all::{
     ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, ComponentInteraction,
     ButtonStyle, ComponentInteractionDataKind, Context, CreateActionRow, CreateAllowedMentions,
     CreateButton, CreateCommand, CreateCommandOption, CreateMessage, CreateSelectMenu,
-    CreateInteractionResponse, CreateInteractionResponseMessage, CreateSelectMenuKind,
-    CreateSelectMenuOption, EditInteractionResponse, EditMessage, EventHandler, GatewayIntents,
-    GuildChannel, GuildId, Interaction, Message, MessageFlags, MessageId, PartialChannel,
-    Permissions, Ready, ResolvedValue, UserId,
+    CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse, EditMessage,
+    EventHandler, GatewayIntents, GuildChannel, GuildId, Interaction, Message, MessageFlags,
+    MessageId, PartialChannel, Permissions, Ready, ResolvedValue, UserId,
 };
 use songbird::SerenityInit;
 use tracing::{error, info, warn};
@@ -40,9 +39,8 @@ const COOLDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// the picker, so choosing a track needs no second lookup.
 struct SearchSession {
     hits: Vec<search::SongHit>,
-    /// The guild the search was asked from; a DM picker has no guild context.
+    /// The guild the search was asked from.
     guild_id: GuildId,
-    owner: UserId,
     at: Instant,
 }
 
@@ -525,7 +523,6 @@ async fn open_search_from_text(
                 SearchSession {
                     hits,
                     guild_id,
-                    owner: user_id,
                     at: Instant::now(),
                 },
             );
@@ -543,10 +540,6 @@ async fn open_search_from_text(
 }
 
 async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: GuildId) {
-    let owner = command
-        .member
-        .as_ref()
-        .map_or(command.user.id, |member| member.user.id);
     let query = string_named(command, "query").unwrap_or_default();
     let query = query.trim().to_owned();
     if query.is_empty() {
@@ -577,7 +570,6 @@ async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: G
                 SearchSession {
                     hits,
                     guild_id,
-                    owner,
                     at: Instant::now(),
                 },
             );
@@ -693,52 +685,31 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
     let channel_id = component.channel_id;
     let message_id = component.message.id;
 
-    // The session carries the guild, so a picker still knows where to queue
-    // even though the component itself has no guild context in some clients.
-    let session = SEARCHES.get(&message_id).map(|session| {
-        (session.guild_id, session.owner, session.hits.clone())
-    });
-    let Some((session_guild, owner, hits)) = session else {
-        if component.defer(&ctx.http).await.is_ok() {
-            edit_picker(
-                ctx,
-                component,
-                ephemeral,
-                channel_id,
-                message_id,
-                "That search has expired — run /search again.",
-            )
-            .await;
-        }
-        return;
-    };
-
-    // Only the person who opened the picker may drive it: a search belongs to
-    // whoever asked, even though it is posted in the channel.
-    if component.user.id != owner {
-        let builder = CreateInteractionResponseMessage::new()
-            .content(format!(
-                "That search belongs to <@{owner}> — start your own with `!song name`."
-            ))
-            .allowed_mentions(CreateAllowedMentions::new())
-            .ephemeral(true);
-        let _ = component
-            .create_response(&ctx.http, CreateInteractionResponse::Message(builder))
-            .await;
-        return;
-    }
-
     if let Err(err) = component.defer(&ctx.http).await {
         warn!(error = %err, "could not acknowledge a search interaction");
         return;
     }
 
-    let guild_id = component.guild_id.unwrap_or(session_guild);
-    let allowed = match component.guild_id {
-        Some(_) => permissions::allowed_member(component.member.as_ref()),
-        None => true,
+    // The session carries the guild, so a picker still knows where to queue
+    // even though the component itself has no guild context in some clients.
+    let session = SEARCHES
+        .get(&message_id)
+        .map(|session| (session.guild_id, session.hits.clone()));
+    let Some((session_guild, hits)) = session else {
+        edit_picker(
+            ctx,
+            component,
+            ephemeral,
+            channel_id,
+            message_id,
+            "That search has expired — run /search again.",
+        )
+        .await;
+        return;
     };
-    if !allowed {
+
+    let guild_id = component.guild_id.unwrap_or(session_guild);
+    if component.member.is_some() && !permissions::allowed_member(component.member.as_ref()) {
         edit_picker(
             ctx,
             component,
