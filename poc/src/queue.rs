@@ -57,18 +57,31 @@ impl Source {
     }
 }
 
+fn is_youtube_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "youtu.be"
+        || host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host.ends_with("youtube-nocookie.com")
+}
+
+/// Whether a link points at YouTube at all, whether or not it is playable.
+pub fn is_youtube_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw)
+        .ok()
+        .is_some_and(|url| is_youtube_host(&url))
+}
+
 /// Pull a video id out of any YouTube URL shape we expect from Discord.
 pub fn youtube_id(raw: &str) -> Option<String> {
     let url = reqwest::Url::parse(raw).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    let known = host == "youtu.be"
-        || host == "youtube.com"
-        || host.ends_with(".youtube.com")
-        || host.ends_with("youtube-nocookie.com");
-    if !known {
+    if !is_youtube_host(&url) {
         return None;
     }
-
+    let host = url.host_str()?.to_ascii_lowercase();
     if host == "youtu.be" {
         return url
             .path_segments()?
@@ -88,6 +101,40 @@ pub fn youtube_id(raw: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Pull a playlist id out of a YouTube link, when the link really points at a
+/// collection rather than at one video.
+///
+/// Radio mixes (`RD…`), Watch Later (`WL`) and Liked Songs (`LL`) are ignored
+/// on purpose: the first is a never-ending station the video id already covers,
+/// and the other two only exist for a signed-in account.
+pub fn playlist_id(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    if !is_youtube_host(&url) {
+        return None;
+    }
+
+    // Share links can also take the `…/browse/VLPL…` shape.
+    if let Some(segments) = url.path_segments() {
+        let segments: Vec<&str> = segments.collect();
+        if let ["browse", id] = segments.as_slice() {
+            let id = id.strip_prefix("VL").unwrap_or(id);
+            if is_playlist_id(id) {
+                return Some(id.to_owned());
+            }
+        }
+    }
+
+    let (_, value) = url.query_pairs().find(|(name, _)| name == "list")?;
+    let value = value.into_owned();
+    let value = value.strip_prefix("VL").map(str::to_owned).unwrap_or(value);
+    is_playlist_id(&value).then_some(value)
+}
+
+/// Ids YouTube Music can expand into a shelf of tracks.
+fn is_playlist_id(value: &str) -> bool {
+    value.starts_with("PL") || value.starts_with("OLAK5uy_")
 }
 
 /// Who asked for a track. The name is captured when the request arrives so the
@@ -187,6 +234,67 @@ pub async fn drop_proxy(guild_id: GuildId) {
 
 pub async fn enqueue(guild_id: GuildId, track: Queued) {
     state_for(guild_id).queue.lock().await.push_back(track);
+}
+
+/// Insert tracks ahead of everything already waiting, keeping their order.
+pub async fn enqueue_front(guild_id: GuildId, tracks: Vec<Queued>) {
+    if tracks.is_empty() {
+        return;
+    }
+    let state = state_for(guild_id);
+    let mut queue = state.queue.lock().await;
+    for track in tracks.into_iter().rev() {
+        queue.push_front(track);
+    }
+}
+
+fn position_error(len: usize) -> String {
+    if len == 0 {
+        "The queue is empty.".to_owned()
+    } else {
+        format!("There are only {len} tracks queued.")
+    }
+}
+
+/// Drop the entry at `index` (0-based) without touching playback.
+pub async fn remove_at(guild_id: GuildId, index: usize) -> Result<Queued, String> {
+    let state = state_for(guild_id);
+    let mut queue = state.queue.lock().await;
+    match queue.remove(index) {
+        Some(track) => Ok(track),
+        None => Err(position_error(queue.len())),
+    }
+}
+
+/// Move the entry at `from` to `to` (both 0-based, `to` is its final position).
+pub async fn move_to(guild_id: GuildId, from: usize, to: usize) -> Result<Queued, String> {
+    let state = state_for(guild_id);
+    let mut queue = state.queue.lock().await;
+    let len = queue.len();
+    if from >= len || to >= len {
+        return Err(position_error(len));
+    }
+    if from == to {
+        return Ok(queue[to].clone());
+    }
+    let Some(track) = queue.remove(from) else {
+        return Err(position_error(len));
+    };
+    queue.insert(to, track.clone());
+    Ok(track)
+}
+
+/// Bring the entry at `index` (0-based) to the front so it plays next, without
+/// dropping the tracks it skips over: they keep their order behind it.
+pub async fn skip_to(guild_id: GuildId, index: usize) -> Result<Queued, String> {
+    let state = state_for(guild_id);
+    let mut queue = state.queue.lock().await;
+    let len = queue.len();
+    let Some(track) = queue.remove(index) else {
+        return Err(position_error(len));
+    };
+    queue.push_front(track.clone());
+    Ok(track)
 }
 
 pub async fn clear(guild_id: GuildId) -> usize {
@@ -658,7 +766,32 @@ impl EventHandler for NextOnEnd {
 mod tests {
     use std::time::Duration;
 
-    use super::{Source, format_clock, parse_clock, youtube_id};
+    use serenity::all::GuildId;
+
+    use super::{
+        Queued, Source, enqueue, enqueue_front, forget, format_clock, move_to, parse_clock,
+        playlist_id, remove_at, skip_to, state_for, youtube_id,
+    };
+
+    fn queued(title: &str) -> Queued {
+        Queued {
+            source: Source::Youtube(format!("id-{title}")),
+            title: title.to_owned(),
+            artist: None,
+            duration: None,
+            requester: None,
+        }
+    }
+
+    async fn titles(guild_id: GuildId) -> Vec<String> {
+        state_for(guild_id)
+            .queue
+            .lock()
+            .await
+            .iter()
+            .map(|track| track.title.clone())
+            .collect()
+    }
 
     #[test]
     fn watch_url_with_playlist() {
@@ -721,5 +854,91 @@ mod tests {
         assert_eq!(format_clock(Duration::from_secs(225)), "3:45");
         assert_eq!(format_clock(Duration::from_secs(3723)), "1:02:03");
         assert_eq!(format_clock(Duration::ZERO), "0:00");
+    }
+
+    #[test]
+    fn playlist_links() {
+        assert_eq!(
+            playlist_id("https://music.youtube.com/playlist?list=OLAK5uy_kNhM2yaB").as_deref(),
+            Some("OLAK5uy_kNhM2yaB")
+        );
+        assert_eq!(
+            playlist_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc").as_deref(),
+            Some("PLabc")
+        );
+        assert_eq!(
+            playlist_id("https://music.youtube.com/browse/VLPLabc").as_deref(),
+            Some("PLabc")
+        );
+        assert_eq!(
+            playlist_id("https://youtube.com/playlist?list=VLPLabc").as_deref(),
+            Some("PLabc")
+        );
+        // Radio mixes, Watch Later and Liked Songs are not collections here.
+        assert_eq!(
+            playlist_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMxyz"),
+            None
+        );
+        assert_eq!(
+            playlist_id("https://www.youtube.com/playlist?list=WL"),
+            None
+        );
+        assert_eq!(
+            playlist_id("https://www.youtube.com/playlist?list=LL"),
+            None
+        );
+        // Only YouTube links carry a playlist.
+        assert_eq!(
+            playlist_id("https://example.com/playlist?list=PLabc"),
+            None
+        );
+        assert_eq!(playlist_id("https://youtu.be/dQw4w9WgXcQ"), None);
+    }
+
+    #[tokio::test]
+    async fn front_insert_keeps_order() {
+        let guild = GuildId::new(9101);
+        enqueue(guild, queued("old")).await;
+        enqueue_front(guild, vec![queued("a"), queued("b")]).await;
+        assert_eq!(titles(guild).await, ["a", "b", "old"]);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn remove_keeps_the_rest_in_order() {
+        let guild = GuildId::new(9102);
+        enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
+        let removed = remove_at(guild, 1).await.unwrap();
+        assert_eq!(removed.title, "b");
+        assert_eq!(titles(guild).await, ["a", "c"]);
+        assert!(remove_at(guild, 5).await.is_err());
+        forget(guild);
+        assert!(remove_at(guild, 0).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn move_reorders_the_queue() {
+        let guild = GuildId::new(9103);
+        enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
+        move_to(guild, 0, 2).await.unwrap();
+        assert_eq!(titles(guild).await, ["b", "c", "a"]);
+        move_to(guild, 2, 0).await.unwrap();
+        assert_eq!(titles(guild).await, ["a", "b", "c"]);
+        assert!(move_to(guild, 0, 9).await.is_err());
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn skip_to_keeps_the_tracks_in_between() {
+        let guild = GuildId::new(9104);
+        enqueue_front(
+            guild,
+            vec![queued("a"), queued("b"), queued("c"), queued("d")],
+        )
+        .await;
+        let target = skip_to(guild, 3).await.unwrap();
+        assert_eq!(target.title, "d");
+        assert_eq!(titles(guild).await, ["d", "a", "b", "c"]);
+        forget(guild);
     }
 }

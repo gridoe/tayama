@@ -46,21 +46,126 @@ pub struct ResolvedSource {
     pub duration: Option<Duration>,
 }
 
-/// Decide what a `/play` argument means: a YouTube link, a direct audio URL, a
-/// file on the host, or a search phrase.
-pub async fn resolve_source(raw: &str) -> Result<ResolvedSource, String> {
+/// One request, which is either a single track or a whole playlist/album.
+pub struct ResolvedRequest {
+    /// Track title, or the playlist/album name.
+    pub label: String,
+    pub tracks: Vec<ResolvedSource>,
+    /// How many tracks the playlist claims to hold, when YouTube says so.
+    pub total: Option<usize>,
+    /// The collection was cut off at [`MAX_PLAYLIST_TRACKS`].
+    pub truncated: bool,
+    /// Something worth mentioning alongside the confirmation.
+    pub note: Option<String>,
+}
+
+/// A pasted playlist link queues its first tracks, not all of them; this keeps
+/// one request from filling the queue with somebody's 4000-song collection.
+pub const MAX_PLAYLIST_TRACKS: usize = 50;
+
+/// Decide what a `/play` argument means: a playlist, a YouTube link, a direct
+/// audio URL, a file on the host, or a search phrase.
+pub async fn resolve_request(raw: &str) -> Result<ResolvedRequest, String> {
+    if let Some(playlist_id) = queue::playlist_id(raw) {
+        match search::playlist(&playlist_id, MAX_PLAYLIST_TRACKS).await {
+            Ok(playlist) => {
+                if let Some(request) = playlist_request(raw, playlist) {
+                    return Ok(request);
+                }
+            }
+            Err(err) => warn!(playlist_id, error = %err, "could not read the playlist"),
+        }
+
+        // The link named a playlist that could not be expanded; the video in the
+        // same link (if it has one) is still playable on its own.
+        if let Some(video_id) = queue::youtube_id(raw) {
+            let track = resolve_video(&video_id).await?;
+            return Ok(ResolvedRequest {
+                label: track.title.clone(),
+                tracks: vec![track],
+                total: None,
+                truncated: false,
+                note: Some("playlist unavailable".to_owned()),
+            });
+        }
+        return Err("That playlist is private, empty, or region-locked.".to_owned());
+    }
+
+    let track = resolve_one(raw).await?;
+    Ok(ResolvedRequest {
+        label: track.title.clone(),
+        tracks: vec![track],
+        total: None,
+        truncated: false,
+        note: None,
+    })
+}
+
+fn playlist_request(raw: &str, playlist: search::Playlist) -> Option<ResolvedRequest> {
+    let mut songs = playlist.songs;
+    if songs.is_empty() {
+        return None;
+    }
+
+    // A `watch?v=…&list=…` link means "start here, then continue the list".
+    if let Some(video_id) = queue::youtube_id(raw)
+        && let Some(index) = songs.iter().position(|song| song.video_id == video_id)
+    {
+        songs.rotate_left(index);
+    }
+
+    let count = songs.len();
+    let truncated = playlist
+        .total
+        .map_or(count >= MAX_PLAYLIST_TRACKS, |total| total > count);
+    let mut label = playlist
+        .title
+        .unwrap_or_else(|| "playlist".to_owned());
+    if count == 1 {
+        // A one-track playlist is just a track; keep the confirmation familiar.
+        label = songs[0].title.clone();
+    }
+
+    Some(ResolvedRequest {
+        label,
+        tracks: songs.into_iter().map(song_source).collect(),
+        total: playlist.total,
+        truncated,
+        note: None,
+    })
+}
+
+fn song_source(hit: search::SongHit) -> ResolvedSource {
+    ResolvedSource {
+        source: queue::Source::Youtube(hit.video_id),
+        title: hit.title,
+        artist: (!hit.artist.trim().is_empty()).then_some(hit.artist),
+        duration: queue::parse_clock(&hit.duration),
+    }
+}
+
+async fn resolve_video(video_id: &str) -> Result<ResolvedSource, String> {
+    // Resolving now gives the queue a real title instead of an id, and catches
+    // videos the player refuses before they reach the queue.
+    let resolved = resolve::resolve(video_id)
+        .await
+        .map_err(|err| format!("could not resolve that video: {err}"))?;
+    Ok(ResolvedSource {
+        source: queue::Source::Youtube(video_id.to_owned()),
+        title: resolved.title,
+        artist: (!resolved.author.trim().is_empty()).then_some(resolved.author),
+        duration: resolved.duration,
+    })
+}
+
+async fn resolve_one(raw: &str) -> Result<ResolvedSource, String> {
     if let Some(video_id) = queue::youtube_id(raw) {
-        // Resolving now gives the queue a real title instead of a URL, and
-        // catches videos the player refuses before they reach the queue.
-        let resolved = resolve::resolve(&video_id)
-            .await
-            .map_err(|err| format!("could not resolve that video: {err}"))?;
-        return Ok(ResolvedSource {
-            source: queue::Source::Youtube(video_id),
-            title: resolved.title,
-            artist: (!resolved.author.trim().is_empty()).then_some(resolved.author),
-            duration: resolved.duration,
-        });
+        return resolve_video(&video_id).await;
+    }
+    // A YouTube link that is neither a video nor a playlist would only reach the
+    // player as an HTML page, so say so instead of queueing a silent failure.
+    if queue::is_youtube_url(raw) {
+        return Err("That YouTube link doesn't point at a video or a playlist.".to_owned());
     }
     if raw.starts_with("http://") || raw.starts_with("https://") {
         return Ok(ResolvedSource {
@@ -90,12 +195,7 @@ pub async fn resolve_source(raw: &str) -> Result<ResolvedSource, String> {
     let Some(hit) = hits.into_iter().next() else {
         return Err(format!("No results for “{raw}”."));
     };
-    Ok(ResolvedSource {
-        source: queue::Source::Youtube(hit.video_id),
-        title: hit.title,
-        artist: (!hit.artist.trim().is_empty()).then_some(hit.artist),
-        duration: queue::parse_clock(&hit.duration),
-    })
+    Ok(song_source(hit))
 }
 
 /// Join the right voice channel if needed, resolve the source, and queue it.
@@ -109,24 +209,71 @@ pub async fn request(
     by: RequestedBy,
     raw: &str,
 ) -> Result<String, String> {
+    queue_request(ctx, songbird, guild_id, by, raw, false).await
+}
+
+/// Resolve a request and put it in front of everything else, so it plays next.
+pub async fn request_next(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    by: RequestedBy,
+    raw: &str,
+) -> Result<String, String> {
+    queue_request(ctx, songbird, guild_id, by, raw, true).await
+}
+
+async fn queue_request(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    by: RequestedBy,
+    raw: &str,
+    front: bool,
+) -> Result<String, String> {
     ensure_connected(ctx, songbird, guild_id, by.id).await?;
     queue::clear_stop(guild_id).await;
 
-    let resolved = resolve_source(raw).await?;
-    let title = resolved.title.clone();
-    queue::enqueue(
-        guild_id,
-        Queued {
-            source: resolved.source,
-            title: title.clone(),
-            artist: resolved.artist,
-            duration: resolved.duration,
-            requester: Some(by),
-        },
-    )
-    .await;
+    let request = resolve_request(raw).await?;
+    let count = request.tracks.len();
+    let label = request.label.clone();
+    let (truncated, total, note) = (request.truncated, request.total, request.note.clone());
+
+    let tracks: Vec<Queued> = request
+        .tracks
+        .into_iter()
+        .map(|track| Queued {
+            source: track.source,
+            title: track.title,
+            artist: track.artist,
+            duration: track.duration,
+            requester: Some(by.clone()),
+        })
+        .collect();
+
+    if front {
+        queue::enqueue_front(guild_id, tracks).await;
+    } else {
+        for track in tracks {
+            queue::enqueue(guild_id, track).await;
+        }
+    }
     queue::ensure_playing(Arc::clone(songbird), guild_id).await;
-    Ok(format!("Added to queue · {title}"))
+
+    let mut message = match (count, front) {
+        (1, true) => format!("Up next · {label}"),
+        (1, false) => format!("Added to queue · {label}"),
+        (n, true) => format!("{n} tracks up next · {label}"),
+        (n, false) if truncated => match total {
+            Some(total) => format!("Added the first {n} of {total} tracks · {label}"),
+            None => format!("Added the first {n} tracks · {label}"),
+        },
+        (n, false) => format!("Added {n} tracks · {label}"),
+    };
+    if let Some(note) = note {
+        message.push_str(&format!(" ({note})"));
+    }
+    Ok(message)
 }
 
 /// Queue one of the results of a `/search`, with its metadata already known.
@@ -186,6 +333,44 @@ pub async fn skip(guild_id: GuildId) -> Result<String, String> {
         }
         None => Err("Nothing is playing.".to_owned()),
     }
+}
+
+/// Play the queued track at `position` (1-based) now, keeping the entries it
+/// skips over queued behind it. The panel's jump menu is the destructive twin.
+pub async fn skip_to(
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    position: usize,
+) -> Result<String, String> {
+    let track = queue::skip_to(guild_id, position.saturating_sub(1)).await?;
+    match queue::current_handle(guild_id).await {
+        Some(handle) => {
+            let stopped = handle.stop();
+            queue::clear_current_track(guild_id).await;
+            if let Err(err) = stopped {
+                warn!(%guild_id, error = %err, "skip_to: the track had already stopped");
+            }
+        }
+        // Nothing is on air: start the track we just moved to the front.
+        None => queue::ensure_playing(Arc::clone(songbird), guild_id).await,
+    }
+    Ok(format!("Skipping to · {}", track.title))
+}
+
+/// Drop one queued track without touching playback.
+pub async fn remove(guild_id: GuildId, position: usize) -> Result<String, String> {
+    let track = queue::remove_at(guild_id, position.saturating_sub(1)).await?;
+    Ok(format!("Removed · {}", track.title))
+}
+
+/// Reorder the queue; `to` is the track's final position (1-based).
+pub async fn move_track(
+    guild_id: GuildId,
+    from: usize,
+    to: usize,
+) -> Result<String, String> {
+    let track = queue::move_to(guild_id, from.saturating_sub(1), to.saturating_sub(1)).await?;
+    Ok(format!("Moved {} to #{to}", track.title))
 }
 
 pub async fn stop(guild_id: GuildId) -> Result<String, String> {

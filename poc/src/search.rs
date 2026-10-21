@@ -1,15 +1,22 @@
-//! Anonymous YouTube Music search, used to turn `/play <song name>` into a video id.
+//! Anonymous YouTube Music search and playlist lookups.
 //!
 //! YouTube answers an EU request with the consent interstitial, and `ytmapi-rs`
 //! bootstraps by reading `ytcfg` out of the app page — so the client must carry
 //! Google's "consent already handled" cookie or the body comes back empty.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
-use ytmapi_rs::YtMusicBuilder;
-use ytmapi_rs::common::{VideoID, YoutubeID};
 use reqwest13::header::{COOKIE, HeaderMap, HeaderValue};
+use ytmapi_rs::auth::noauth::NoAuthToken;
+use ytmapi_rs::common::{PlaylistID, VideoID, YoutubeID};
+use ytmapi_rs::parse::PlaylistItem;
+use ytmapi_rs::{YtMusic, YtMusicBuilder};
 
 const CONSENT_COOKIE: &str = "SOCS=CAI";
+/// A playlist is fetched page by page; an enormous one must not hold a request
+/// open for minutes.
+const PLAYLIST_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Clone, Debug)]
 pub struct SongHit {
@@ -17,6 +24,16 @@ pub struct SongHit {
     pub title: String,
     pub artist: String,
     pub duration: String,
+}
+
+/// A playlist (or an album's audio playlist, which is the same thing to
+/// YouTube Music) as far as the queue needs it.
+pub struct Playlist {
+    /// The playlist or album name, when YouTube Music exposes one.
+    pub title: Option<String>,
+    /// How many tracks the playlist claims to hold.
+    pub total: Option<usize>,
+    pub songs: Vec<SongHit>,
 }
 
 fn http_client() -> Result<ytmapi_rs::Client> {
@@ -33,11 +50,15 @@ fn http_client() -> Result<ytmapi_rs::Client> {
     Ok(ytmapi_rs::Client::new_from_reqwest_client(inner))
 }
 
-pub async fn search_songs(query: &str, limit: usize) -> Result<Vec<SongHit>> {
-    let client = YtMusicBuilder::new_with_client(http_client()?)
+async fn client() -> Result<YtMusic<NoAuthToken>> {
+    YtMusicBuilder::new_with_client(http_client()?)
         .build()
         .await
-        .context("cannot build the YouTube Music client")?;
+        .context("cannot build the YouTube Music client")
+}
+
+pub async fn search_songs(query: &str, limit: usize) -> Result<Vec<SongHit>> {
+    let client = client().await?;
     let songs = client.search_songs(query).await.context("search failed")?;
     Ok(songs
         .into_iter()
@@ -54,10 +75,7 @@ pub async fn search_songs(query: &str, limit: usize) -> Result<Vec<SongHit>> {
 /// The YouTube Music "up next" radio for a video: what autoplay continues with
 /// once the queue runs dry.
 pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
-    let client = YtMusicBuilder::new_with_client(http_client()?)
-        .build()
-        .await
-        .context("cannot build the YouTube Music client")?;
+    let client = client().await?;
     let tracks = client
         .get_watch_playlist_from_video_id(VideoID::from_raw(video_id.to_owned()))
         .await
@@ -73,4 +91,120 @@ pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
             duration: track.duration,
         })
         .collect())
+}
+
+/// Fetch the tracks of a playlist or album audio playlist.
+///
+/// YouTube Music browses playlists under a `VL`-prefixed id; without it the
+/// endpoint answers with an error object.
+pub async fn playlist(id: &str, limit: usize) -> Result<Playlist> {
+    let client = client().await?;
+    let browse_id = if id.starts_with("VL") {
+        id.to_owned()
+    } else {
+        format!("VL{id}")
+    };
+
+    // Album playlists have no playlist header, so asking for details only wastes
+    // a round trip (and fails) — the album name comes from the tracks instead.
+    let details = if id.starts_with("OLAK5uy_") {
+        None
+    } else {
+        client
+            .get_playlist_details(PlaylistID::from_raw(browse_id.clone()))
+            .await
+            .ok()
+    };
+
+    let tracks = tokio::time::timeout(
+        PLAYLIST_TIMEOUT,
+        client.get_playlist_tracks(PlaylistID::from_raw(browse_id)),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("the playlist took too long to answer"))?
+    .context("playlist lookup failed")?;
+
+    let mut title = details
+        .as_ref()
+        .map(|details| details.title.trim().to_owned())
+        .filter(|title| !title.is_empty());
+    let total = details
+        .as_ref()
+        .and_then(|details| track_total(&details.track_count_text));
+
+    let mut songs = Vec::new();
+    for item in tracks {
+        let Some(song) = song_from_item(item, &mut title) else {
+            continue;
+        };
+        songs.push(song);
+        if songs.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(Playlist {
+        title,
+        total,
+        songs,
+    })
+}
+
+fn song_from_item(item: PlaylistItem, title: &mut Option<String>) -> Option<SongHit> {
+    match item {
+        PlaylistItem::Song(song) => {
+            if title.is_none() && !song.album.name.trim().is_empty() {
+                *title = Some(song.album.name.trim().to_owned());
+            }
+            Some(SongHit {
+                video_id: song.video_id.get_raw().to_owned(),
+                title: song.title,
+                artist: join(
+                    song.artists.iter().map(|artist| artist.name.as_str()),
+                ),
+                duration: song.duration,
+            })
+        }
+        PlaylistItem::Video(video) => Some(SongHit {
+            video_id: video.video_id.get_raw().to_owned(),
+            title: video.title,
+            artist: video.channel_name.trim().to_owned(),
+            duration: video.duration,
+        }),
+        PlaylistItem::UploadSong(song) => {
+            if title.is_none() {
+                if let Some(album) = song.album.as_ref() {
+                    if !album.name.trim().is_empty() {
+                        *title = Some(album.name.trim().to_owned());
+                    }
+                }
+            }
+            Some(SongHit {
+                video_id: song.video_id.get_raw().to_owned(),
+                title: song.title,
+                artist: join(
+                    song.artists.iter().map(|artist| artist.name.as_str()),
+                ),
+                duration: song.duration,
+            })
+        }
+        // Podcast episodes have no video id the player can stream.
+        PlaylistItem::Episode(_) => None,
+    }
+}
+
+fn join<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names
+        .filter(|name| !name.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `"412 songs"` → `Some(412)`; anything without digits → `None`.
+fn track_total(text: &str) -> Option<usize> {
+    text.chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
 }

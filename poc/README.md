@@ -11,7 +11,12 @@ local range proxy, so there is no external service and no ffmpeg.
 - Connects with `serenity`, joins voice with `songbird` (DAVE-capable).
 - Sources: local file, direct HTTP(S) audio URL, YouTube / YouTube Music URLs, and
   YouTube Music search (`/play <words>`), and `/search` opens a picker so a
-  result can be queued without copying a link.
+  result can be queued without copying a link. A playlist or album link queues
+  the whole thing (first 50 tracks); `watch?v=…&list=…` starts at the video and
+  continues down the list.
+- `/next <song>` puts something ahead of the queue; `/remove`, `/move` and
+  `/skipto` edit it. `/skipto 4` plays the fourth queued track now but keeps the
+  ones it skips over, while the panel's jump menu drops them.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.
   Everything else in that channel is deleted; the panel is edited in place.
 - Panel: previous / play-pause / next, then loop / autoplay / stop, plus a
@@ -23,6 +28,7 @@ local range proxy, so there is no external service and no ffmpeg.
 - Requests can also be typed in the channel: a song name queues the best match,
   `!song name` opens a picker with the top ten results, and
   `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
+  `remove 3`, `move 1 3` and `skipto 4` take 1-based queue positions.
   Feedback appears briefly inside the panel instead of as extra messages.
 
 ## The panel
@@ -71,6 +77,7 @@ need none.
 # host build (x86_64) — for the probes and tests
 cargo test
 cargo run --example resolve_probe -- "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+cargo run --example playlist_probe -- "https://music.youtube.com/playlist?list=OLAK5uy_…"
 
 # Pi build (aarch64), from this machine
 ../scripts/cross-build.sh
@@ -113,11 +120,11 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 |---|---|
 | `src/main.rs` | gateway, slash commands, message lifecycle, interaction routing |
 | `src/panel.rs` | panel renderer, reconciler, `/setup`, component handling |
-| `src/queue.rs` | per-guild queue, history, snapshot, volume, jump |
+| `src/queue.rs` | per-guild queue, history, snapshot, volume, jump, reordering |
 | `src/actions.rs` | behaviour shared by commands, text and the panel |
 | `src/resolve.rs` | VISIONOS player resolution |
 | `src/proxy.rs` | ranged re-serving of YouTube streams |
-| `src/search.rs` | anonymous YouTube Music search |
+| `src/search.rs` | anonymous YouTube Music search and playlist lookup |
 | `src/settings.rs` | persisted per-guild settings |
 | `src/permissions.rs` | `ALLOWED_ROLES` gate |
 | `src/stats.rs` | RSS/CPU logging |
@@ -127,6 +134,8 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 - Discord components v2 (containers, separators) is not in a released serenity yet;
   the panel uses embeds plus action rows, which is the current ceiling.
 - One managed channel and one panel per guild.
+- A pasted playlist queues at most its first 50 tracks; the reply says how many
+  the playlist holds when YouTube reports a total.
 - Queue and panel state are in memory; only channel/message/voice ids are persisted
   (autoplay resets to off after a restart).
 - The bot leaves voice after 15 minutes alone; it never joins a channel on its own.

@@ -107,19 +107,21 @@ impl EventHandler for Handler {
             }
             if let Ok(value) = env::var("POC_PLAY").or_else(|_| env::var("POC_FILE")) {
                 for item in value.split(',').map(str::trim).filter(|item| !item.is_empty()) {
-                    match actions::resolve_source(item).await {
-                        Ok(resolved) => {
-                            queue::enqueue(
-                                guild_id,
-                                queue::Queued {
-                                    source: resolved.source,
-                                    title: resolved.title,
-                                    artist: resolved.artist,
-                                    duration: resolved.duration,
-                                    requester: None,
-                                },
-                            )
-                            .await;
+                    match actions::resolve_request(item).await {
+                        Ok(request) => {
+                            for track in request.tracks {
+                                queue::enqueue(
+                                    guild_id,
+                                    queue::Queued {
+                                        source: track.source,
+                                        title: track.title,
+                                        artist: track.artist,
+                                        duration: track.duration,
+                                        requester: None,
+                                    },
+                                )
+                                .await;
+                            }
                         }
                         Err(err) => warn!(%item, %err, "could not queue the unattended source"),
                     }
@@ -232,6 +234,12 @@ impl EventHandler for Handler {
                 if looping { "Loop on" } else { "Loop off" }.to_owned()
             }),
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
+            Some(Control::Remove(position)) => actions::remove(guild_id, position).await,
+            Some(Control::Move(from, to)) => actions::move_track(guild_id, from, to).await,
+            Some(Control::SkipTo(position)) => match songbird::get(&ctx).await {
+                Some(manager) => actions::skip_to(&manager, guild_id, position).await,
+                None => Err("Voice subsystem is not ready.".to_owned()),
+            },
             None => match songbird::get(&ctx).await {
                 Some(songbird) => {
                     actions::request(&ctx, &songbird, guild_id, by, &content).await
@@ -281,6 +289,7 @@ impl EventHandler for Handler {
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum Control {
     Skip,
     Stop,
@@ -290,11 +299,34 @@ enum Control {
     Queue,
     Loop,
     Shuffle,
+    Remove(usize),
+    Move(usize, usize),
+    SkipTo(usize),
 }
 
-/// Exact single words that control playback instead of queueing a search.
+/// Control words typed in the managed channel instead of a song request.
+/// Positions are 1-based, exactly as `/queue` numbers them.
 fn control_for(text: &str) -> Option<Control> {
-    match text.to_ascii_lowercase().as_str() {
+    let mut words = text.split_whitespace();
+    let head = words.next()?.to_ascii_lowercase();
+
+    // Positional forms first, so `remove 3` never becomes a search.
+    match head.as_str() {
+        "remove" | "rm" => return position(words.next()).map(Control::Remove),
+        "move" | "mv" => {
+            let from = position(words.next())?;
+            let to = position(words.next())?;
+            return Some(Control::Move(from, to));
+        }
+        "skipto" | "sk" => return position(words.next()).map(Control::SkipTo),
+        _ => {}
+    }
+
+    // Everything else is a single exact word: `stop this train` is a request.
+    if words.next().is_some() {
+        return None;
+    }
+    match head.as_str() {
         "skip" | "next" | "s" => Some(Control::Skip),
         "stop" => Some(Control::Stop),
         "pause" => Some(Control::Pause),
@@ -305,6 +337,10 @@ fn control_for(text: &str) -> Option<Control> {
         "shuffle" => Some(Control::Shuffle),
         _ => None,
     }
+}
+
+fn position(word: Option<&str>) -> Option<usize> {
+    word?.parse::<usize>().ok().filter(|position| *position > 0)
 }
 
 fn cooldown_ok(user: UserId) -> bool {
@@ -405,11 +441,39 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             let raw = string_named(&command, "source").unwrap_or_default();
             let raw = raw.trim();
             if raw.is_empty() {
-                Err("Usage: /play <song name | YouTube URL | file path>".to_owned())
+                Err("Usage: /play <song name | YouTube URL | playlist | file path>".to_owned())
             } else {
                 actions::request(ctx, &songbird, guild_id, requested_by(&command), raw).await
             }
         }
+        "next" => {
+            let raw = string_named(&command, "source").unwrap_or_default();
+            let raw = raw.trim();
+            if raw.is_empty() {
+                Err("Usage: /next <song name | YouTube URL | playlist>".to_owned())
+            } else {
+                actions::request_next(ctx, &songbird, guild_id, requested_by(&command), raw).await
+            }
+        }
+        "remove" => match integer_named(&command, "position") {
+            Some(position) => actions::remove(guild_id, position.max(1) as usize).await,
+            None => Err("Usage: /remove <position>".to_owned()),
+        },
+        "move" => match (
+            integer_named(&command, "from"),
+            integer_named(&command, "to"),
+        ) {
+            (Some(from), Some(to)) => {
+                actions::move_track(guild_id, from.max(1) as usize, to.max(1) as usize).await
+            }
+            _ => Err("Usage: /move <from> <to>".to_owned()),
+        },
+        "skipto" => match integer_named(&command, "position") {
+            Some(position) => {
+                actions::skip_to(&songbird, guild_id, position.max(1) as usize).await
+            }
+            None => Err("Usage: /skipto <position>".to_owned()),
+        },
         "pause" => actions::pause(guild_id).await,
         "resume" => actions::resume(guild_id).await,
         "skip" => actions::skip(guild_id).await,
@@ -1017,12 +1081,22 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommand::new("join").description("Join your current voice channel"),
         CreateCommand::new("leave").description("Disconnect and clear the queue"),
         CreateCommand::new("play")
-            .description("Play a song by name, YouTube URL, audio URL, or file path")
+            .description("Play a song, playlist, album, URL, or file path")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "source",
-                    "Song name, YouTube/Music URL, direct audio URL, or host path",
+                    "Song name, YouTube/Music URL or playlist, direct audio URL, or host path",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("next")
+            .description("Queue something ahead of everything else")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "source",
+                    "Song name, YouTube/Music URL or playlist, direct audio URL, or host path",
                 )
                 .required(true),
             ),
@@ -1050,6 +1124,40 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommand::new("shuffle").description("Shuffle the queue"),
         CreateCommand::new("back").description("Play the previous track"),
         CreateCommand::new("clear").description("Clear the queue without stopping playback"),
+        CreateCommand::new("remove")
+            .description("Remove one track from the queue")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "position",
+                    "Queue position, as shown by /queue (1 = next)",
+                )
+                .required(true)
+                .min_int_value(1),
+            ),
+        CreateCommand::new("move")
+            .description("Move a queued track to another position")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "from", "Position to move")
+                    .required(true)
+                    .min_int_value(1),
+            )
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "to", "Position to move it to")
+                    .required(true)
+                    .min_int_value(1),
+            ),
+        CreateCommand::new("skipto")
+            .description("Play a queued track now, keeping the ones it skips over")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "position",
+                    "Queue position, as shown by /queue (1 = next)",
+                )
+                .required(true)
+                .min_int_value(1),
+            ),
         CreateCommand::new("requestchannel")
             .description("(Legacy) Queue plain messages in a channel, without a panel")
             .add_option(CreateCommandOption::new(
@@ -1143,5 +1251,28 @@ mod tests {
         assert_eq!(super::clip(&long, 100).chars().count(), 100);
         assert!(super::clip(&long, 100).ends_with('…'));
         assert_eq!(super::clip("short", 100), "short");
+    }
+
+    #[test]
+    fn positional_words_become_queue_edits() {
+        use super::Control;
+
+        assert_eq!(super::control_for("remove 3"), Some(Control::Remove(3)));
+        assert_eq!(super::control_for("RM 1"), Some(Control::Remove(1)));
+        assert_eq!(super::control_for("move 1 3"), Some(Control::Move(1, 3)));
+        assert_eq!(super::control_for("mv 2 4"), Some(Control::Move(2, 4)));
+        assert_eq!(super::control_for("skipto 4"), Some(Control::SkipTo(4)));
+        assert_eq!(super::control_for("sk 2"), Some(Control::SkipTo(2)));
+        // Bare `next` still skips; only the slash command does insertion.
+        assert_eq!(super::control_for("next"), Some(Control::Skip));
+        // Incomplete or zero positions fall through to a song request.
+        assert_eq!(super::control_for("remove"), None);
+        assert_eq!(super::control_for("remove 0"), None);
+        assert_eq!(super::control_for("move 1"), None);
+        assert_eq!(super::control_for("move 1 x"), None);
+        assert_eq!(super::control_for("skipto one"), None);
+        // A song that starts with a control word is still a song.
+        assert_eq!(super::control_for("stop this train"), None);
+        assert_eq!(super::control_for("skip to my lou"), None);
     }
 }
