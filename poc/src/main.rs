@@ -46,8 +46,9 @@ static SEARCHES: LazyLock<DashMap<MessageId, SearchSession>> = LazyLock::new(Das
 const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// Prefix for "show me the results" in the managed channel: bare text queues
-/// the best match, `?text` opens the picker.
-const SEARCH_PREFIX: char = '?';
+/// the best match, `!text` opens the picker. Song titles almost never start
+/// with a bang, so this steals practically nothing from normal requests.
+const SEARCH_PREFIX: char = '!';
 /// The picker currently open per channel, so a new one replaces it.
 static PICKERS: LazyLock<DashMap<ChannelId, MessageId>> = LazyLock::new(DashMap::new);
 const PICKER_TTL: Duration = Duration::from_secs(90);
@@ -457,7 +458,7 @@ async fn short_queue(guild_id: GuildId) -> String {
 }
 
 /// `/search` replies with one quiet line and a picker; choosing a track queues it.
-/// `?song name` in the managed channel: post a picker instead of guessing.
+/// `!song name` in the managed channel: post a picker instead of guessing.
 async fn open_search_from_text(
     ctx: &Context,
     guild_id: GuildId,
@@ -466,7 +467,7 @@ async fn open_search_from_text(
 ) {
     let query = query.trim();
     if query.is_empty() {
-        feedback(ctx, guild_id, channel_id, false, "Type `?song name` to search.").await;
+        feedback(ctx, guild_id, channel_id, false, "Type `!song name` to search.").await;
         return;
     }
 
