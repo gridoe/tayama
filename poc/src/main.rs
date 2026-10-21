@@ -298,7 +298,7 @@ async fn feedback(
 ) {
     let text = text.into();
     if panel::has_panel(guild_id) {
-        panel::flash(guild_id, ok, text);
+        panel::flash(guild_id, text);
         panel::refresh_now(guild_id).await;
     } else {
         let text = if ok { text } else { format!("⚠️ {text}") };

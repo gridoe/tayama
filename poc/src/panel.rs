@@ -70,7 +70,6 @@ struct PanelInner {
 
 #[derive(Clone)]
 struct Flash {
-    ok: bool,
     text: String,
     until: Instant,
 }
@@ -247,7 +246,7 @@ pub async fn forget_channel(guild_id: GuildId, channel: ChannelId) {
 }
 
 /// Set or replace the message that the next render should mention.
-pub fn flash(guild_id: GuildId, ok: bool, text: impl Into<String>) {
+pub fn flash(guild_id: GuildId, text: impl Into<String>) {
     let text = truncate(text.into().trim().trim_end_matches('.'), 90);
     if text.is_empty() {
         return;
@@ -255,7 +254,6 @@ pub fn flash(guild_id: GuildId, ok: bool, text: impl Into<String>) {
     FLASHES.insert(
         guild_id,
         Flash {
-            ok,
             text,
             until: Instant::now() + FLASH_TTL,
         },
@@ -615,8 +613,6 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
     }
     if let Some(flash) = &view.flash {
         description.push_str("\n\n-# ");
-        description.push(if flash.ok { '✓' } else { '✕' });
-        description.push(' ');
         description.push_str(&flash.text);
     }
 
@@ -624,11 +620,7 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
     match &view.current {
         Some(current) => {
             embed = embed
-                .author(CreateEmbedAuthor::new(if paused {
-                    "♪  Paused"
-                } else {
-                    "♪  Now Playing"
-                }))
+                .author(CreateEmbedAuthor::new(if paused { "Paused" } else { "Now Playing" }))
                 .title(truncate(&current.title, 80));
             if let Some(video_id) = &current.video_id {
                 embed = embed
@@ -637,9 +629,7 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             }
         }
         None => {
-            embed = embed
-                .author(CreateEmbedAuthor::new("♪  Tamaya"))
-                .title("Nothing Playing");
+            embed = embed.title("Nothing Playing");
         }
     }
 
@@ -850,12 +840,8 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
     }
 
     if !permissions::allowed_member(component.member.as_ref()) {
-        flash(
-            guild_id,
-            false,
-            "You don't have permission to use this bot.",
-        );
-        refresh(guild_id).await;
+        flash(guild_id, "You don't have permission to use this bot.");
+        refresh_now(guild_id).await;
         return;
     }
 
@@ -863,8 +849,7 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
         return;
     };
     match execute(guild_id, action).await {
-        Ok(text) => flash(guild_id, true, text),
-        Err(text) => flash(guild_id, false, text),
+        Ok(text) | Err(text) => flash(guild_id, text),
     }
     refresh_now(guild_id).await;
 }
@@ -1024,7 +1009,6 @@ mod tests {
     fn flash_is_a_subtext_line_inside_the_panel() {
         let mut view = sample(None, false);
         view.flash = Some(super::Flash {
-            ok: true,
             text: "Added to queue · Hana ni Natte".to_owned(),
             until: std::time::Instant::now() + Duration::from_secs(5),
         });
@@ -1032,7 +1016,8 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        assert!(description.contains("-# ✓ Added to queue · Hana ni Natte"));
+        assert!(description.contains("\n\n-# Added to queue · Hana ni Natte"));
+        assert!(!description.contains('✓') && !description.contains('✕'));
         assert!(description.starts_with("Type a song name"));
     }
 
@@ -1090,6 +1075,22 @@ mod tests {
             let rows = serde_json::to_value(&rows).expect("components");
             println!("components:  {rows}");
         }
+    }
+
+    #[test]
+    fn no_decorative_glyphs_in_the_text() {
+        // The idle card is signed by the footer alone, so it carries no author.
+        let idle = embed_json(&sample(None, false));
+        assert!(idle.get("author").is_none());
+        assert_eq!(idle["footer"]["text"], "Tamaya");
+
+        let playing = embed_json(&sample(Some(current(None)), false));
+        assert_eq!(playing["author"]["name"], "Now Playing");
+        let paused = embed_json(&sample(Some(current(None)), true));
+        assert_eq!(paused["author"]["name"], "Paused");
+
+        let rendered = serde_json::to_string(&playing).expect("json");
+        assert!(!rendered.contains('♪'), "the notes glyph is gone");
     }
 
     #[test]
