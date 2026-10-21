@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serenity::all::{ChannelId, Context, GuildId, UserId};
 use songbird::Songbird;
+use tracing::warn;
 
 use crate::queue::{self, Queued, RequestedBy};
 use crate::{resolve, search};
@@ -173,10 +174,14 @@ async fn ensure_connected(
 pub async fn skip(guild_id: GuildId) -> Result<String, String> {
     match queue::current_handle(guild_id).await {
         Some(handle) => {
-            handle.stop().map_err(|err| err.to_string())?;
-            // Drop the card metadata now; the panel shows the next track while
-            // its stream is still being prepared.
+            let stopped = handle.stop();
+            // Drop the card metadata either way: the panel should name the next
+            // track while its stream is still being prepared. `stop` also fails
+            // when the track has already finished, which is not an error here.
             queue::clear_current_track(guild_id).await;
+            if let Err(err) = stopped {
+                warn!(%guild_id, error = %err, "skip: the track had already stopped");
+            }
             Ok("Skipped.".to_owned())
         }
         None => Err("Nothing is playing.".to_owned()),

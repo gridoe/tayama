@@ -120,6 +120,8 @@ pub struct Current {
 /// Everything the panel needs, read without holding a lock across an await.
 pub struct Snapshot {
     pub current: Option<Current>,
+    /// A track handle exists, i.e. audio has actually started.
+    pub active: bool,
     pub position: Duration,
     pub paused: bool,
     pub looping: bool,
@@ -225,6 +227,7 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
     let volume = *state.volume.lock().await;
     let autoplay = *state.autoplay.lock().await;
     let handle = state.current.lock().await.clone();
+    let active = handle.is_some();
     let (position, paused, looping) = match handle {
         Some(handle) => match handle.get_info().await {
             Ok(info) => (
@@ -239,6 +242,7 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
 
     Snapshot {
         current,
+        active,
         position,
         paused,
         looping,
@@ -551,6 +555,15 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             warn!(%guild_id, "no active call; dropping queued track");
             return;
         };
+
+        // Name the track on the panel while its stream is still being prepared.
+        *state.current_track.lock().await = Some(Current {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            duration: track.duration,
+            requester: track.requester.clone(),
+            video_id: track.source.video_id().map(str::to_owned),
+        });
 
         match build_input(&track).await {
             Ok(prepared) => {

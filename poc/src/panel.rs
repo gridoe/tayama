@@ -572,7 +572,9 @@ async fn view(guild_id: GuildId) -> View {
     // Between a skip and the next stream becoming ready the current track is
     // gone but the queue already knows what comes next: show that immediately.
     let (current, loading) = match snapshot.current {
-        Some(current) => (Some(current), false),
+        // Metadata without a handle means the stream is still being prepared.
+        Some(current) => (Some(current), !snapshot.active),
+        // Nothing claimed yet (the transition just started): name the next one.
         None => match snapshot.queue.first() {
             Some(next) => (
                 Some(Current {
