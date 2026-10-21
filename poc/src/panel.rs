@@ -636,6 +636,11 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
     let mut footer = String::from(bot_name());
     if !idle {
         footer.push_str(if view.looping { " · Loop on" } else { " · Loop off" });
+        footer.push_str(if view.autoplay {
+            " · Autoplay on"
+        } else {
+            " · Autoplay off"
+        });
     }
     let mut footer_builder = CreateEmbedFooter::new(footer);
     if let Some(avatar) = bot_avatar() {
@@ -965,7 +970,7 @@ mod tests {
             embed["url"].as_str().unwrap_or_default().contains("abc"),
             "the title links to the track"
         );
-        assert_eq!(embed["footer"]["text"], "Tamaya · Loop off");
+        assert_eq!(embed["footer"]["text"], "Tamaya · Loop off · Autoplay off");
     }
 
     #[test]
@@ -1105,6 +1110,16 @@ mod tests {
         ));
         assert!(action_kind("panel:jump", "loud").is_none());
         assert!(action_kind("panel:nonsense", "1").is_none());
+    }
+
+    #[test]
+    fn footer_reports_the_modes() {
+        let mut view = sample(Some(current(None)), false);
+        view.autoplay = true;
+        assert_eq!(
+            embed_json(&view)["footer"]["text"],
+            "Tamaya · Loop off · Autoplay on"
+        );
     }
 
     #[test]
