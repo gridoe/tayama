@@ -720,18 +720,18 @@ async fn show_playlist(
         playlist.name,
         tracks_phrase(playlist.tracks.len())
     );
-    for (index, track) in playlist.tracks.iter().take(20).enumerate() {
-        message.push_str(&format!("\n{}. {}", index + 1, clip(&track.title, 80)));
+    for (index, track) in playlist.tracks.iter().take(15).enumerate() {
+        message.push_str(&format!("\n{}. {}", index + 1, clip(&track.title, 60)));
         if let Some(artist) = track
             .artist
             .as_deref()
             .filter(|artist| !artist.trim().is_empty())
         {
-            message.push_str(&format!(" — {}", clip(artist, 40)));
+            message.push_str(&format!(" — {}", clip(artist, 30)));
         }
     }
-    if playlist.tracks.len() > 20 {
-        message.push_str(&format!("\n…and {} more", playlist.tracks.len() - 20));
+    if playlist.tracks.len() > 15 {
+        message.push_str(&format!("\n…and {} more", playlist.tracks.len() - 15));
     }
     Ok(message)
 }
