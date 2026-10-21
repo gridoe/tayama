@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use serenity::all::{
-    ChannelId, ChannelType, Client, Command, CommandInteraction, CommandOptionType, ComponentInteraction,
+    ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType, ComponentInteraction,
     ButtonStyle, ComponentInteractionDataKind, Context, CreateActionRow, CreateAllowedMentions,
     CreateButton, CreateCommand, CreateCommandOption, CreateMessage, CreateSelectMenu,
     CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse, EditMessage,
-    EventHandler, GatewayIntents, GuildChannel, GuildId, Interaction, Message, MessageFlags,
-    MessageId, PartialChannel, Permissions, Ready, ResolvedValue, UserId,
+    EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
+    MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedValue, UserId,
 };
 use songbird::SerenityInit;
 use tracing::{error, info, warn};
@@ -69,19 +69,14 @@ impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         info!("connected as {}", ready.user.name);
 
-        let commands = commands();
-        match env::var("POC_GUILD_ID").ok().and_then(|g| g.parse::<u64>().ok()) {
-            Some(raw) => {
-                let guild_id = GuildId::new(raw);
-                match guild_id.set_commands(&ctx.http, commands).await {
-                    Ok(cmds) => info!(count = cmds.len(), "registered guild commands"),
-                    Err(err) => error!("guild command registration failed: {err}"),
-                }
-            }
-            None => match Command::set_global_commands(&ctx.http, commands).await {
-                Ok(cmds) => info!(count = cmds.len(), "registered global commands"),
-                Err(err) => error!("global command registration failed: {err}"),
-            },
+        // Register per guild: guild commands show up instantly, and every
+        // server the bot is in (not just one configured id) gets them.
+        let guilds = ctx.cache.guilds();
+        if guilds.is_empty() {
+            warn!("no guilds in the cache yet; commands will register as they arrive");
+        }
+        for guild_id in guilds {
+            register_commands(&ctx, guild_id).await;
         }
 
         // Repost broken panels, rejoin configured voice channels, start the
@@ -249,6 +244,15 @@ impl EventHandler for Handler {
         }
     }
 
+    async fn guild_create(&self, ctx: Context, guild: Guild, is_new: Option<bool>) {
+        // A genuine join (as opposed to the startup flood of cached guilds):
+        // give the new server its commands immediately.
+        if is_new == Some(true) {
+            info!(guild_id = %guild.id, "joined a guild; registering commands");
+            register_commands(&ctx, guild.id).await;
+        }
+    }
+
     async fn message_delete(
         &self,
         _ctx: Context,
@@ -340,6 +344,13 @@ async fn feedback(
     }
 }
 
+async fn register_commands(ctx: &Context, guild_id: GuildId) {
+    match guild_id.set_commands(&ctx.http, commands()).await {
+        Ok(cmds) => info!(%guild_id, count = cmds.len(), "registered guild commands"),
+        Err(err) => error!(%guild_id, error = %err, "guild command registration failed"),
+    }
+}
+
 async fn handle_command(ctx: &Context, command: CommandInteraction) {
     let Some(guild_id) = command.guild_id else {
         return;
@@ -424,6 +435,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "clear" => actions::clear(guild_id).await,
         "requestchannel" => set_request_channel(&command, guild_id).await,
         "setup" => setup_command(ctx, &command, guild_id).await,
+        "teardown" => teardown_command(ctx, &command, guild_id).await,
         other => Err(format!("Unknown command `{other}`.")),
     };
 
@@ -854,6 +866,29 @@ async fn setup_command(
     .await
 }
 
+async fn teardown_command(
+    ctx: &Context,
+    command: &CommandInteraction,
+    guild_id: GuildId,
+) -> Result<String, String> {
+    let may_manage = command.member.as_ref().is_some_and(|member| {
+        member.permissions.is_some_and(|permissions| {
+            permissions.contains(Permissions::MANAGE_GUILD)
+                || permissions.contains(Permissions::ADMINISTRATOR)
+        })
+    });
+    if !may_manage {
+        return Err("You need the Manage Server permission.".to_owned());
+    }
+    let delete_channel = command
+        .data
+        .options()
+        .into_iter()
+        .find(|option| option.name == "delete_channel")
+        .is_some_and(|option| matches!(option.value, ResolvedValue::Boolean(true)));
+    panel::teardown(ctx, guild_id, delete_channel).await
+}
+
 async fn set_request_channel(
     command: &CommandInteraction,
     guild_id: GuildId,
@@ -867,7 +902,7 @@ async fn set_request_channel(
         return Err("You need the Manage Server permission.".to_owned());
     }
     if panel::has_panel(guild_id) {
-        return Err("This server uses the pinned panel; run /setup to move it.".to_owned());
+        return Err("This server uses the pinned panel; run /teardown first.".to_owned());
     }
 
     let channel = channel_named(command, "channel").map(|channel| channel.id);
@@ -981,6 +1016,15 @@ fn commands() -> Vec<CreateCommand> {
                 CommandOptionType::String,
                 "name",
                 "Name for the channel /setup creates (default: music)",
+            )),
+        CreateCommand::new("teardown")
+            .description("Remove the music panel and stop managing the channel")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .dm_permission(false)
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Boolean,
+                "delete_channel",
+                "Also delete the channel /setup created",
             )),
         CreateCommand::new("join").description("Join your current voice channel"),
         CreateCommand::new("leave").description("Disconnect and clear the queue"),

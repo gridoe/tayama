@@ -232,6 +232,44 @@ pub async fn repost(guild_id: GuildId) {
     }
 }
 
+/// Undo `/setup`: remove the panel, stop managing the channel, forget the
+/// stored voice channel. Optionally delete the channel itself.
+pub async fn teardown(
+    ctx: &Context,
+    guild_id: GuildId,
+    delete_channel: bool,
+) -> Result<String, String> {
+    let existing = settings::panel(guild_id).await;
+    PANELS.remove(&guild_id);
+    FLASHES.remove(&guild_id);
+
+    let mut deleted = None;
+    if let Some((channel_id, message_id)) = existing {
+        let _ = channel_id.delete_message(&ctx.http, message_id).await;
+        if delete_channel {
+            let name = {
+                ctx.cache
+                    .guild(guild_id)
+                    .and_then(|guild| guild.channels.get(&channel_id).map(|channel| channel.name.clone()))
+            };
+            match channel_id.delete(&ctx.http).await {
+                Ok(_) => deleted = Some(name.unwrap_or_else(|| channel_id.to_string())),
+                Err(err) => warn!(%channel_id, error = %err, "could not delete the managed channel"),
+            }
+        }
+    }
+
+    settings::clear_setup(guild_id)
+        .await
+        .map_err(|err| format!("could not clear the settings: {err}"))?;
+
+    Ok(match (existing.is_some(), deleted) {
+        (true, Some(name)) => format!("Panel removed and #{name} deleted."),
+        (true, None) => "Music panel removed; the channel is no longer managed.".to_owned(),
+        (false, _) => "There was no music panel to remove.".to_owned(),
+    })
+}
+
 /// The managed channel was deleted: stop tracking its panel.
 pub async fn forget_channel(guild_id: GuildId, channel: ChannelId) {
     let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {

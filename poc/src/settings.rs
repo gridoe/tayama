@@ -161,6 +161,19 @@ pub async fn clear_panel(guild_id: GuildId) -> Result<()> {
     save(&settings)
 }
 
+/// Forget everything `/setup` stored for a guild.
+pub async fn clear_setup(guild_id: GuildId) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    if let Some(entry) = settings.guilds.get_mut(&guild_id.get().to_string()) {
+        entry.request_channel = None;
+        entry.panel_channel = None;
+        entry.panel_message = None;
+        entry.voice_channel = None;
+    }
+    save(&settings)
+}
+
 pub async fn voice_channel(guild_id: GuildId) -> Option<ChannelId> {
     let _guard = LOCK.lock().await;
     let settings = load();

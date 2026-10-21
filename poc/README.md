@@ -18,6 +18,8 @@ local range proxy, so there is no external service and no ffmpeg.
   queue-jump menu, with the current track, progress bar, album art and `Up Next`.
 - Autoplay continues with the YouTube Music radio for the last track once the
   queue runs out (`/stop` ends the session instead of starting the radio).
+- `/teardown` undoes it: the panel goes, the channel stops being managed, and
+  `delete_channel:true` removes the channel as well.
 - Requests can also be typed in the channel: a song name queues the best match,
   `!song name` opens a picker with the top ten results, and
   `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
@@ -49,7 +51,7 @@ re-posts the panel if it is deleted and stops tracking it if the channel is.
 | Variable | Meaning |
 |---|---|
 | `POC_TOKEN` | bot token (required) |
-| `POC_GUILD_ID` | guild to register commands in (instant, vs ~1 h for global) |
+| `POC_GUILD_ID` | guild used by the measurement path (`POC_VOICE_ID`); commands register in every guild regardless |
 | `POC_VOICE_ID` | if set, joins this channel on ready (measurement path) |
 | `POC_FILE` | if set with `POC_VOICE_ID`, queues this file on ready |
 | `POC_SECONDS` | exit after N seconds (for measurement runs) |
