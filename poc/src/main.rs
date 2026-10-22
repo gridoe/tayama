@@ -248,7 +248,7 @@ impl EventHandler for Handler {
 
         let control = control_for(&content);
         if control.as_ref().is_some_and(Control::changes_playback)
-            && !permissions::is_dj(message.member.as_deref(), settings::dj_role(guild_id).await)
+            && !permissions::is_dj(message.member.as_deref(), settings::dj_enforced(guild_id).await)
         {
             feedback(&ctx, guild_id, channel_id, false, "Only the DJ can do that.").await;
             return;
@@ -550,7 +550,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     }
 
     if is_control_command(&command.data.name)
-        && !permissions::is_dj_member(command.member.as_deref(), settings::dj_role(guild_id).await)
+        && !permissions::is_dj_member(command.member.as_deref(), settings::dj_enforced(guild_id).await)
     {
         respond(ctx, &command, "⚠️ Only the DJ can do that.").await;
         return;
@@ -576,15 +576,8 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             .await
             .map(|channel| format!("Joined <#{channel}>.")),
         "stay" => stay_command(ctx, &command, &songbird, guild_id, user_id).await,
-        "djrole" => match role_named(&command, "role") {
-            Some(role) => settings::set_dj_role(guild_id, Some(role))
-                .await
-                .map(|()| format!("DJ role set to <@&{}>.", role.get())),
-            None => settings::set_dj_role(guild_id, None)
-                .await
-                .map(|()| "DJ role cleared; everyone the bot allows can control playback.".to_owned()),
-        }
-        .map_err(|err| format!("could not save that setting: {err}")),
+        "djrole" => set_dj_role_command(guild_id, role_named(&command, "role")).await,
+        "djmode" => djmode_command(guild_id, boolean_named(&command, "enabled")).await,
         "leave" => {
             let _ = settings::set_stay_channel(guild_id, None).await;
             queue::clear(guild_id).await;
@@ -721,6 +714,62 @@ async fn change_jump_mode(
     } else {
         "Jumps keep the tracks in between.".to_owned()
     })
+}
+
+fn setting_error(err: anyhow::Error) -> String {
+    format!("could not save that setting: {err}")
+}
+
+/// `/djrole`: remember the role and turn enforcement on, or forget both.
+async fn set_dj_role_command(
+    guild_id: GuildId,
+    role: Option<RoleId>,
+) -> Result<String, String> {
+    match role {
+        Some(role) => {
+            settings::set_dj_role(guild_id, Some(role))
+                .await
+                .map_err(setting_error)?;
+            settings::set_dj_mode(guild_id, true)
+                .await
+                .map_err(setting_error)?;
+            Ok(format!("DJ role set to <@&{}>; DJ mode on.", role.get()))
+        }
+        None => {
+            settings::set_dj_role(guild_id, None)
+                .await
+                .map_err(setting_error)?;
+            settings::set_dj_mode(guild_id, false)
+                .await
+                .map_err(setting_error)?;
+            Ok("DJ role cleared; DJ mode off.".to_owned())
+        }
+    }
+}
+
+/// `/djmode`: turn the restriction on or off without forgetting the role.
+async fn djmode_command(guild_id: GuildId, enabled: Option<bool>) -> Result<String, String> {
+    let enabled = match enabled {
+        Some(enabled) => enabled,
+        None => !settings::dj_mode(guild_id).await,
+    };
+    if !enabled {
+        settings::set_dj_mode(guild_id, false)
+            .await
+            .map_err(setting_error)?;
+        return Ok("DJ mode off · everyone the bot allows can control playback.".to_owned());
+    }
+
+    let Some(role) = settings::dj_role(guild_id).await else {
+        return Err("Set a DJ role first with /djrole role:@Role.".to_owned());
+    };
+    settings::set_dj_mode(guild_id, true)
+        .await
+        .map_err(setting_error)?;
+    Ok(format!(
+        "DJ mode on · only <@&{}> can control playback.",
+        role.get()
+    ))
 }
 
 /// `/stay`: keep the bot in its voice channel, or let it leave again.
@@ -1610,6 +1659,15 @@ fn commands() -> Vec<CreateCommand> {
                 CommandOptionType::Role,
                 "role",
                 "Role allowed to control playback (omit to clear)",
+            )),
+        CreateCommand::new("djmode")
+            .description("Turn the DJ role restriction on or off")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .dm_permission(false)
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Boolean,
+                "enabled",
+                "Omit to flip the current setting",
             )),
         CreateCommand::new("play")
             .description("Play a song, playlist, album, URL, or file path")

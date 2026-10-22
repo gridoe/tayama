@@ -23,9 +23,10 @@ local range proxy, so there is no external service and no ffmpeg.
 - `/seek 1:30` jumps within the current track; `+15` / `-15` move relative to
   where it is now. `/stay` keeps the bot in voice after the channel empties and
   rejoins it after a restart (`/leave` turns stay off).
-- `/djrole role:@Role` restricts playback controls to that role (administrators
-  always pass); requests and searches stay open to everyone. Without a DJ role
-  the bot behaves as before.
+- `/djrole role:@Role` sets the role and turns DJ mode on; `/djmode` flips the
+  restriction without forgetting the role. Administrators always pass, and
+  requests/searches stay open to everyone. With DJ mode off the bot behaves as
+  before.
 - Drop an audio file into the managed channel and it queues, using the filename
   as the title.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.

@@ -36,6 +36,10 @@ pub struct GuildSettings {
     /// Role allowed to control playback; absent means everyone the bot allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dj_role: Option<String>,
+    /// Whether the DJ role is enforced. `None` means "on when a role is set",
+    /// which is how the bot behaved before the toggle existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dj_mode: Option<bool>,
 }
 
 impl Default for GuildSettings {
@@ -47,6 +51,7 @@ impl Default for GuildSettings {
             jump_skips: true,
             stay_channel: None,
             dj_role: None,
+            dj_mode: None,
         }
     }
 }
@@ -174,8 +179,7 @@ pub async fn dj_role(guild_id: GuildId) -> Option<RoleId> {
         .guilds
         .get(&guild_id.get().to_string())
         .and_then(|guild| guild.dj_role.as_ref())
-        .and_then(|role| role.parse::<u64>().ok())
-        .map(RoleId::new)
+        .and_then(parse_role)
 }
 
 pub async fn set_dj_role(guild_id: GuildId, role: Option<RoleId>) -> Result<()> {
@@ -187,6 +191,45 @@ pub async fn set_dj_role(guild_id: GuildId, role: Option<RoleId>) -> Result<()> 
         .or_default();
     entry.dj_role = role.map(|id| id.get().to_string());
     save(&settings)
+}
+
+/// Whether DJ mode is currently enforced.
+pub async fn dj_mode(guild_id: GuildId) -> bool {
+    dj_enforced(guild_id).await.is_some()
+}
+
+pub async fn set_dj_mode(guild_id: GuildId, enabled: bool) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.dj_mode = Some(enabled);
+    save(&settings)
+}
+
+/// The role that should gate playback right now, if any.
+pub async fn dj_enforced(guild_id: GuildId) -> Option<RoleId> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    let guild = settings.guilds.get(&guild_id.get().to_string())?;
+    let role = guild.dj_role.as_ref().and_then(parse_role);
+    enforced(role, guild.dj_mode)
+}
+
+fn parse_role(value: &String) -> Option<RoleId> {
+    value.parse::<u64>().ok().map(RoleId::new)
+}
+
+/// A stored role alone means "on" (the behaviour before `/djmode`); an explicit
+/// mode wins otherwise.
+fn enforced(role: Option<RoleId>, mode: Option<bool>) -> Option<RoleId> {
+    match (role, mode) {
+        (Some(role), Some(false)) => None,
+        (Some(role), _) => Some(role),
+        (None, _) => None,
+    }
 }
 
 /// The pinned panel message for a guild, if one was deployed.
@@ -317,6 +360,18 @@ mod tests {
     }
 
     #[test]
+    fn dj_mode_follows_the_role_until_it_is_toggled() {
+        use serenity::all::RoleId;
+
+        let role = RoleId::new(5);
+        assert_eq!(super::enforced(Some(role), None), Some(role));
+        assert_eq!(super::enforced(Some(role), Some(true)), Some(role));
+        assert_eq!(super::enforced(Some(role), Some(false)), None);
+        assert_eq!(super::enforced(None, Some(true)), None);
+        assert_eq!(super::enforced(None, Some(false)), None);
+    }
+
+    #[test]
     fn voice_settings_round_trip() {
         let guild = GuildSettings {
             stay_channel: Some("9".to_owned()),
@@ -329,6 +384,7 @@ mod tests {
         let back: GuildSettings = serde_json::from_str(&json).expect("parse");
         assert_eq!(back.stay_channel.as_deref(), Some("9"));
         assert_eq!(back.dj_role.as_deref(), Some("8"));
+        assert!(back.dj_mode.is_none());
     }
 
     #[test]

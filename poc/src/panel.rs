@@ -895,7 +895,7 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
     }
     if !permissions::is_dj_member(
         component.member.as_ref(),
-        settings::dj_role(guild_id).await,
+        settings::dj_enforced(guild_id).await,
     ) {
         flash(guild_id, "Only the DJ can do that.");
         refresh_now(guild_id).await;
