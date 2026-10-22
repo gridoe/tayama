@@ -41,6 +41,9 @@ use crate::queue::RequestedBy;
 /// Per-user cooldown for text-channel requests.
 static COOLDOWN: LazyLock<DashMap<UserId, Instant>> = LazyLock::new(DashMap::new);
 const COOLDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a cooldown entry is kept for the occasional prune. Entries are tiny,
+/// but a long-lived bot in many guilds must not accumulate one per user forever.
+const COOLDOWN_RETENTION: Duration = Duration::from_secs(60);
 
 /// Results of a recent `/search`, keyed by the ephemeral message that carries
 /// the picker, so choosing a track needs no second lookup.
@@ -472,6 +475,7 @@ fn cooldown_ok(user: UserId) -> bool {
     {
         return false;
     }
+    COOLDOWN.retain(|_, at| now.duration_since(*at) < COOLDOWN_RETENTION);
     COOLDOWN.insert(user, now);
     true
 }
@@ -1154,7 +1158,7 @@ async fn open_search_from_text(
         .find(|entry| entry.value() == &(channel_id, user_id))
         .map(|entry| *entry.key());
     if let Some(previous) = previous {
-        PICKERS.remove(&previous);
+        forget_picker(previous);
         let _ = channel_id.delete_message(&ctx.http, previous).await;
     }
 
@@ -1180,6 +1184,8 @@ async fn open_search_from_text(
             tokio::spawn(async move {
                 tokio::time::sleep(PICKER_TTL).await;
                 let _ = channel_id.delete_message(&http, id).await;
+                // The picker is gone, so its session and selection must go too.
+                forget_picker(id);
             });
         }
         Err(err) => error!("could not post the search picker: {err}"),
