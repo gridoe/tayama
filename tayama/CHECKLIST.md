@@ -58,6 +58,8 @@ the result is not what the arrow says.
 - [ ] `/setup channel:#existing` adopts that channel and purges its history
       (up to 200 messages); the panel is pinned.
 - [ ] `/setup name:test-channel` uses the custom name.
+- [ ] Dropping an audio file into the channel `/setup` just created queues and
+      plays it (the channel must allow Attach Files).
 - [ ] Deleting the panel while playing brings it back within a couple of ticks.
 - [ ] Deleting the panel while idle brings it back within 5 minutes (periodic
       existence check).
@@ -191,12 +193,16 @@ panel):
 - [ ] `spotify:track:…` URIs and `/intl-xx/` links work.
 - [ ] A private/invalid Spotify or YouTube playlist gives an error.
 - [ ] YouTube Music album links work like playlists.
-- [ ] Direct audio URLs and Pi-local files work.
+- [ ] Direct audio URLs work.
+- [ ] Typing `/etc/passwd` or `data` searches for that text; it is never treated
+      as a path on the Pi.
 
 ## 9. Panel controls and refresh
 
 - [ ] Previous, play/pause, next, loop, autoplay, stop all work.
 - [ ] The jump menu works with one queued track (one option) and with several.
+- [ ] Click the jump menu right after a track change: it plays the track named in
+      the menu, not whatever has since moved into that position.
 - [ ] The clock advances about every 2 seconds while playing.
 - [ ] The buttons and jump menu remain after several clock ticks (progress edits
       no longer resend unchanged components).
@@ -234,6 +240,8 @@ panel):
 - [ ] If `ALLOWED_ROLES` is configured, members without one of those roles are
       blocked from interactions; administrators still pass. (Currently empty, so
       everyone passes.)
+- [ ] With DJ mode on, a member without the DJ role is blocked from typing
+      `skip`, while a server administrator without the DJ role can still type it.
 
 ## 12. Stay and idle leave
 

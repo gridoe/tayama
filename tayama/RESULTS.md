@@ -108,6 +108,51 @@ bot, but not a blocker.
 
 ---
 
+## M4 — dependency and allocation slimming
+
+2026-10-22, same Pi. Two identical 600 s runs, three YouTube tracks queued at
+start (`TAYAMA_SECONDS=600`): before at 21:41–21:51 UTC, after at 22:21–22:31 UTC.
+Both played all three tracks with no warnings or errors.
+
+| Metric | Before | After |
+|---|---|---|
+| aarch64 binary (stripped) | 19.3 MiB / 20,234,096 B | **12.9 MiB / 13,550,656 B** |
+| `Cargo.lock` packages | 491 | **448** |
+| `cargo tree` lines | 1086 | **959** |
+| RSS over the run | 22.6 MB avg / 24 MB max | **14.8 MB avg / 15 MB max** |
+| CPU over the run | 2.81 % avg | 2.79 % avg |
+| Track gap (`End` → `Playable`) | 0.70 s / 0.86 s | **0.46 s / 0.62 s** |
+| Idle service RSS | ~13 MB | **~9.4 MB** |
+
+Live probe latency on the desktop, same queries:
+
+| Probe | Before | After |
+|---|---|---|
+| `search_probe "hana ni natte"` | 949 ms | **485 ms** |
+| `radio_probe voAu0YRWUNE` | 1121 ms | **734 ms** |
+| `playlist_probe` album (`OLAK5uy_…`) | 698 ms | **225 ms** |
+| `playlist_probe` playlist (`PL…`) | 1491 ms | **652 ms** |
+| `spotify_probe` track | 394 ms | 447 ms (network variance) |
+
+Search, radio, album and playlist results matched the pre-change output (top hits,
+album title and track count, playlist title/count/50 tracks).
+
+What changed:
+
+- **One HTTP client and TLS stack.** `ytmapi-rs` and the aliased `reqwest 0.13`
+  are gone; `src/ytmusic.rs` makes the WEB_REMIX `search`, `next` and `browse`
+  calls itself over `resolve.rs`'s shared client. The old library downloaded the
+  YouTube Music homepage to bootstrap on *every* lookup. `aws-lc-rs` disappeared
+  with it, so the forced `rustls` provider install is gone too.
+- **Settings and playlists are parsed once** instead of on every message, command,
+  click and 30 s idle check.
+- **The proxy streams each upstream chunk** as it arrives instead of buffering a
+  whole 1 MiB range before writing.
+- **`MALLOC_ARENA_MAX=2`** in the unit and **fat LTO + `panic = "abort"`** in the
+  release profile.
+
+---
+
 ## What this proves
 
 - A Rust bot is viable on this Pi: **voice, DAVE, YouTube Music playback**, all working.

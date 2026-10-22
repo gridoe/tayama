@@ -250,10 +250,13 @@ impl EventHandler for Handler {
         }
         // Gateway messages arrive without resolved permissions, so the
         // administrator flag comes from the cache instead.
-        let is_admin = ctx
-            .cache
-            .guild(guild_id)
-            .is_some_and(|guild| permissions::is_guild_admin(&guild, message.author.id));
+        let is_admin = ctx.cache.guild(guild_id).is_some_and(|guild| {
+            permissions::is_request_admin(
+                &guild,
+                message.member.as_deref(),
+                message.author.id,
+            )
+        });
 
         if !permissions::allowed_requester(message.member.as_deref(), is_admin) {
             if audio {

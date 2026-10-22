@@ -65,12 +65,37 @@ pub fn is_dj_member(member: Option<&Member>, dj_role: Option<RoleId>) -> bool {
     }
 }
 
-/// Whether a guild member holds ADMINISTRATOR, according to the cache.
+/// Whether the author of a gateway message holds ADMINISTRATOR.
 ///
-/// Gateway events do not carry resolved permissions, so typed requests need
-/// this lookup. Call it with a cloned guild so no cache guard is held.
-pub fn is_guild_admin(guild: &Guild, user: UserId) -> bool {
+/// Discord leaves `PartialMember::permissions` empty on `MESSAGE_CREATE`, but
+/// the member's role list is there, and the guild carries its roles. The member
+/// cache is checked last: it is only populated for users the bot has seen, since
+/// the bot does not request the privileged `GUILD_MEMBERS` intent.
+pub fn is_request_admin(
+    guild: &Guild,
+    member: Option<&PartialMember>,
+    user: UserId,
+) -> bool {
     if guild.owner_id == user {
+        return true;
+    }
+    let role_has_admin = |role: &RoleId| {
+        guild
+            .roles
+            .get(role)
+            .is_some_and(|role| role.permissions.contains(Permissions::ADMINISTRATOR))
+    };
+    if member.is_some_and(|member| {
+        member.roles.iter().any(role_has_admin) || has_admin(member.permissions)
+    }) {
+        return true;
+    }
+    // @everyone is not listed in a member's roles.
+    if guild
+        .roles
+        .get(&RoleId::new(guild.id.get()))
+        .is_some_and(|role| role.permissions.contains(Permissions::ADMINISTRATOR))
+    {
         return true;
     }
     guild

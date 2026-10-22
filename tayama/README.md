@@ -4,7 +4,9 @@ Native Rust Discord music bot: one small process that replaces a Node.js bot +
 Lavalink (Java) on the Orange Pi.
 
 Playback is resolved through the VISIONOS `player` endpoint and re-served by a
-local range proxy, so there is no external service and no ffmpeg.
+local range proxy, so there is no external service and no ffmpeg. Search, radio
+and playlist lookups are hand-written calls to YouTube Music's own API over the
+same HTTP client, so the whole bot runs one TLS stack.
 
 A manual pass through every command is in [CHECKLIST.md](CHECKLIST.md).
 
