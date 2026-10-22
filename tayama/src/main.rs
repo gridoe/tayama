@@ -124,6 +124,27 @@ impl EventHandler for Handler {
             }
             if let Ok(value) = env::var("TAYAMA_PLAY").or_else(|_| env::var("TAYAMA_FILE")) {
                 for item in value.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+                    // A path is only meaningful here, for the unattended
+                    // measurement runs; users cannot reach the host filesystem.
+                    if Path::new(item).is_file() {
+                        let title = Path::new(item)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .unwrap_or(item)
+                            .to_owned();
+                        queue::enqueue(
+                            guild_id,
+                            queue::Queued {
+                                source: queue::Source::File(item.to_owned()),
+                                title,
+                                artist: None,
+                                duration: None,
+                                requester: None,
+                            },
+                        )
+                        .await;
+                        continue;
+                    }
                     match actions::resolve_request(item).await {
                         Ok(request) => {
                             for track in request.tracks {
@@ -635,7 +656,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             let raw = string_named(&command, "source").unwrap_or_default();
             let raw = raw.trim();
             if raw.is_empty() {
-                Err("Usage: /play <song name | YouTube URL | playlist | file path>".to_owned())
+                Err("Usage: /play <song name | YouTube URL | playlist>".to_owned())
             } else {
                 actions::request(ctx, &songbird, guild_id, requested_by(&command), raw).await
             }
@@ -1715,12 +1736,12 @@ fn commands() -> Vec<CreateCommand> {
                 "Omit to flip the current setting",
             )),
         CreateCommand::new("play")
-            .description("Play a song, playlist, album, URL, or file path")
+            .description("Play a song, playlist, album, or URL")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "source",
-                    "Song name, YouTube/Music URL or playlist, direct audio URL, or host path",
+                    "Song name, YouTube/Music URL or playlist, or a direct audio URL",
                 )
                 .required(true),
             ),
@@ -1730,7 +1751,7 @@ fn commands() -> Vec<CreateCommand> {
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "source",
-                    "Song name, YouTube/Music URL or playlist, direct audio URL, or host path",
+                    "Song name, YouTube/Music URL or playlist, or a direct audio URL",
                 )
                 .required(true),
             ),

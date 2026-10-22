@@ -11,9 +11,9 @@ A manual pass through every command is in [CHECKLIST.md](CHECKLIST.md).
 ## What it does
 
 - Connects with `serenity`, joins voice with `songbird` (DAVE-capable).
-- Sources: local file, direct HTTP(S) audio URL, YouTube / YouTube Music URLs, and
-  YouTube Music search (`/play <words>`), and `/search` opens a picker so a
-  result can be queued without copying a link. A playlist or album link queues
+- Sources: direct HTTP(S) audio URL, YouTube / YouTube Music URLs, YouTube
+  Music search (`/play <words>`), and uploaded audio files. `/search` opens a
+  picker so a result can be queued without copying a link. A playlist or album link queues
   the whole thing (first 50 tracks); `watch?v=…&list=…` starts at the video and
   continues down the list. Spotify track, album and playlist links are matched
   on YouTube Music, first 50 tracks, no API key.
@@ -89,7 +89,7 @@ re-posts the panel if it is deleted and stops tracking it if the channel is.
 | `TAYAMA_TOKEN` | bot token (required) |
 | `TAYAMA_GUILD_ID` | guild used by the measurement path (`TAYAMA_VOICE_ID`); commands register in every guild regardless |
 | `TAYAMA_VOICE_ID` | if set, joins this channel on ready (measurement path) |
-| `TAYAMA_FILE` | if set with `TAYAMA_VOICE_ID`, queues this file on ready |
+| `TAYAMA_FILE` | measurement path only: if set with `TAYAMA_VOICE_ID`, queues this host file on ready |
 | `TAYAMA_SECONDS` | exit after N seconds (for measurement runs) |
 | `ENABLE_TEXT_REQUESTS` | `true` to enable the message intents, typed requests and the panel |
 | `TAYAMA_DATA_DIR` | where `settings.json`, `playlists.json` and downloaded `attachments/` live (default `/opt/tayama/data`) |

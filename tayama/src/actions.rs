@@ -65,7 +65,7 @@ pub struct ResolvedRequest {
 pub const MAX_PLAYLIST_TRACKS: usize = 50;
 
 /// Decide what a `/play` argument means: a playlist, a YouTube link, a direct
-/// audio URL, a file on the host, or a search phrase.
+/// audio URL, or a search phrase.
 pub async fn resolve_request(raw: &str) -> Result<ResolvedRequest, String> {
     if let Some((kind, id)) = spotify::parse_link(raw) {
         return spotify_request(kind, &id).await;
@@ -214,19 +214,6 @@ async fn resolve_one(raw: &str) -> Result<ResolvedSource, String> {
         return Ok(ResolvedSource {
             source: queue::Source::Url(raw.to_owned()),
             title: raw.to_owned(),
-            artist: None,
-            duration: None,
-        });
-    }
-    if Path::new(raw).exists() {
-        let title = Path::new(raw)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(raw)
-            .to_owned();
-        return Ok(ResolvedSource {
-            source: queue::Source::File(raw.to_owned()),
-            title,
             artist: None,
             duration: None,
         });
