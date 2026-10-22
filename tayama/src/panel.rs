@@ -86,7 +86,8 @@ struct Panel {
 
 struct PanelInner {
     message: MessageId,
-    last_payload: Option<String>,
+    last_embed: Option<String>,
+    last_components: Option<String>,
     last_edit: Instant,
     edits: Edits,
     /// Consecutive edits that took long enough to have been retried around a 429.
@@ -166,7 +167,8 @@ fn register(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Arc<Pa
         channel,
         inner: AsyncMutex::new(PanelInner {
             message,
-            last_payload: None,
+            last_embed: None,
+            last_components: None,
             last_edit: Instant::now()
                 .checked_sub(MIN_EDIT_GAP)
                 .unwrap_or_else(Instant::now),
@@ -224,8 +226,11 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
     }
 
     let (embed, components) = render(&view(guild_id).await);
-    let payload = payload_key(&embed, &components);
-    if inner.last_payload.as_deref() == Some(payload.as_str()) {
+    let embed_key = json_key(&embed);
+    let components_key = json_key(&components);
+    let embed_changed = inner.last_embed.as_deref() != Some(embed_key.as_str());
+    let components_changed = inner.last_components.as_deref() != Some(components_key.as_str());
+    if !embed_changed && !components_changed {
         return;
     }
     if !inner.edits.allow(now) {
@@ -235,10 +240,15 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
         tokio::time::sleep(FORCE_GAP - elapsed).await;
     }
 
-    let builder = EditMessage::new()
-        .embed(embed)
-        .components(components)
-        .allowed_mentions(CreateAllowedMentions::new());
+    // Send only the half that changed: progress ticks update the embed while
+    // the buttons and the jump menu stay untouched, keeping each PATCH small.
+    let mut builder = EditMessage::new().allowed_mentions(CreateAllowedMentions::new());
+    if embed_changed {
+        builder = builder.embed(embed);
+    }
+    if components_changed {
+        builder = builder.components(components);
+    }
     let started = Instant::now();
     let result = tokio::time::timeout(
         EDIT_TIMEOUT,
@@ -253,7 +263,12 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
     match result {
         Ok(Ok(_)) => {
             debug!(%guild_id, ms = took.as_millis(), "panel edited");
-            inner.last_payload = Some(payload);
+            if embed_changed {
+                inner.last_embed = Some(embed_key);
+            }
+            if components_changed {
+                inner.last_components = Some(components_key);
+            }
             if took > SLOW_EDIT {
                 inner.slow_edits = inner.slow_edits.saturating_add(1);
             } else {
@@ -314,6 +329,8 @@ pub async fn repost(guild_id: GuildId) {
     }
 
     let (embed, components) = render(&view(guild_id).await);
+    let embed_key = json_key(&embed);
+    let components_key = json_key(&components);
     let builder = CreateMessage::new()
         .embed(embed)
         .components(components)
@@ -322,7 +339,8 @@ pub async fn repost(guild_id: GuildId) {
         Ok(message) => {
             let _ = message.pin(&http).await;
             inner.message = message.id;
-            inner.last_payload = None;
+            inner.last_embed = Some(embed_key);
+            inner.last_components = Some(components_key);
             inner.last_edit = Instant::now();
             inner.slow_edits = 0;
             inner.last_repost = Instant::now();
@@ -465,7 +483,7 @@ pub async fn setup(
         }
         None => {
             let (embed, components) = render(&view(guild_id).await);
-            let payload = payload_key(&embed, &components);
+            let payload = (json_key(&embed), json_key(&components));
             let message = channel_id
                 .send_message(
                     &ctx.http,
@@ -485,9 +503,10 @@ pub async fn setup(
         .await
         .map_err(|err| format!("could not save the setup: {err}"))?;
     let panel = register(guild_id, channel_id, message.id);
-    if let Some(payload) = payload {
+    if let Some((embed_key, components_key)) = payload {
         let mut inner = panel.inner.lock().await;
-        inner.last_payload = Some(payload);
+        inner.last_embed = Some(embed_key);
+        inner.last_components = Some(components_key);
         inner.last_edit = Instant::now();
     } else {
         drop(panel);
@@ -724,8 +743,8 @@ async fn view(guild_id: GuildId) -> View {
 }
 
 /// A stable key for "did anything visible change?".
-fn payload_key(embed: &CreateEmbed, components: &[CreateActionRow]) -> String {
-    serde_json::to_string(&(embed, components)).unwrap_or_default()
+fn json_key<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
 }
 
 fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
