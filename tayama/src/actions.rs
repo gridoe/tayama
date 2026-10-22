@@ -545,18 +545,25 @@ fn seek_target(
         Some('-') => (Some(-1i64), &spec[1..]),
         _ => (None, spec),
     };
-    let amount = queue::parse_clock(clock)
-        .ok_or_else(|| "Use a time like 1:30, 90, +15 or -15.".to_owned())?;
+    let usage = || "Use a time like 1:30, 90, +15 or -15.".to_owned();
+    let amount = queue::parse_clock(clock).ok_or_else(usage)?;
+    // `parse_clock` accepts up to u64::MAX seconds, and a plain `+` would
+    // overflow and panic, so typed input must never reach unchecked arithmetic.
     let target = match relative {
-        Some(sign) if sign > 0 => position + amount,
+        Some(sign) if sign > 0 => position.saturating_add(amount),
         Some(_) => position.saturating_sub(amount),
         None => amount,
     };
-    Ok(match duration {
-        Some(duration) => target.min(duration.saturating_sub(Duration::from_secs(1))),
-        None => target,
-    })
+    match duration {
+        Some(duration) => Ok(target.min(duration.saturating_sub(Duration::from_secs(1)))),
+        // Without a known length there is nothing to clamp to; nothing real is
+        // longer than a day.
+        None if target > MAX_UNKNOWN_SEEK => Err(usage()),
+        None => Ok(target),
+    }
 }
+
+const MAX_UNKNOWN_SEEK: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub async fn resume(guild_id: GuildId) -> Result<String, String> {
     match queue::current_handle(guild_id).await {
@@ -670,5 +677,22 @@ mod tests {
         );
         assert!(seek_target(position, duration, "soon").is_err());
         assert!(seek_target(position, duration, "+").is_err());
+    }
+
+    #[test]
+    fn huge_seeks_clamp_or_fail_instead_of_overflowing() {
+        let position = Duration::from_secs(30);
+        let max = "+18446744073709551615";
+
+        assert_eq!(
+            seek_target(position, Some(Duration::from_secs(200)), max).unwrap(),
+            Duration::from_secs(199)
+        );
+        assert!(seek_target(position, None, max).is_err());
+        assert!(seek_target(position, None, "18446744073709551615").is_err());
+        assert_eq!(
+            seek_target(position, None, "+15").unwrap(),
+            Duration::from_secs(45)
+        );
     }
 }
