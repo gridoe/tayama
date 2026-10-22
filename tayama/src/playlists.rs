@@ -20,7 +20,7 @@ pub const MAX_SAVED_TRACKS: usize = 200;
 /// Longest playlist name, in characters.
 pub const MAX_NAME_LEN: usize = 50;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
     guilds: HashMap<String, HashMap<String, Playlist>>,
@@ -65,12 +65,30 @@ pub struct AddOutcome {
     pub dropped: usize,
 }
 
-/// Serialises read-modify-write cycles within this process.
-static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// The parsed file, read once. One process is the only writer.
+static STATE: LazyLock<Mutex<Option<Store>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Tests point the loader at a scratch file instead of the real data dir.
+#[cfg(test)]
+static TEST_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 fn path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_PATH.lock().expect("test path").clone() {
+        return path;
+    }
     let dir = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
     PathBuf::from(dir).join("playlists.json")
+}
+
+#[cfg(test)]
+fn set_test_path(path: Option<PathBuf>) {
+    *TEST_PATH.lock().expect("test path") = path;
+}
+
+#[cfg(test)]
+async fn forget_cache() {
+    *STATE.lock().await = None;
 }
 
 fn load() -> Store {
@@ -229,10 +247,11 @@ pub async fn save(
     name: &str,
     tracks: Vec<SavedTrack>,
 ) -> Result<SaveOutcome, String> {
-    let _guard = LOCK.lock().await;
-    let mut store = load();
+    let mut state = STATE.lock().await;
+    let mut store = state.get_or_insert_with(load).clone();
     let outcome = upsert(&mut store, guild_id, name, tracks)?;
     save_store(&store).map_err(|err| format!("could not save the playlist: {err}"))?;
+    *state = Some(store);
     Ok(outcome)
 }
 
@@ -242,29 +261,33 @@ pub async fn add(
     name: &str,
     tracks: Vec<SavedTrack>,
 ) -> Result<AddOutcome, String> {
-    let _guard = LOCK.lock().await;
-    let mut store = load();
+    let mut state = STATE.lock().await;
+    let mut store = state.get_or_insert_with(load).clone();
     let outcome = append(&mut store, guild_id, name, tracks)?;
     save_store(&store).map_err(|err| format!("could not save the playlist: {err}"))?;
+    *state = Some(store);
     Ok(outcome)
 }
 
 pub async fn get(guild_id: GuildId, name: &str) -> Option<Playlist> {
-    let _guard = LOCK.lock().await;
-    find(&load(), guild_id, name).cloned()
+    let mut state = STATE.lock().await;
+    let store = state.get_or_insert_with(load);
+    find(store, guild_id, name).cloned()
 }
 
 pub async fn list(guild_id: GuildId) -> Vec<Summary> {
-    let _guard = LOCK.lock().await;
-    summaries(&load(), guild_id)
+    let mut state = STATE.lock().await;
+    let store = state.get_or_insert_with(load);
+    summaries(store, guild_id)
 }
 
 pub async fn delete(guild_id: GuildId, name: &str) -> Result<bool, String> {
-    let _guard = LOCK.lock().await;
-    let mut store = load();
+    let mut state = STATE.lock().await;
+    let mut store = state.get_or_insert_with(load).clone();
     let removed = remove(&mut store, guild_id, name);
     if removed {
         save_store(&store).map_err(|err| format!("could not delete the playlist: {err}"))?;
+        *state = Some(store);
     }
     Ok(removed)
 }
@@ -369,6 +392,39 @@ mod tests {
         assert!(remove(&mut store, guild, "ALPHA"));
         assert!(!remove(&mut store, guild, "ALPHA"));
         assert_eq!(summaries(&store, guild).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cache_serves_reads_until_it_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("tayama-playlists-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("playlists.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(5151);
+        super::save(guild, "Cache", vec![track("a")])
+            .await
+            .expect("the playlist must save");
+
+        // Change the file behind the cache's back: reads must not notice.
+        let mut on_disk = super::load();
+        on_disk
+            .guilds
+            .get_mut("5151")
+            .expect("guild entry")
+            .get_mut("cache")
+            .expect("playlist entry")
+            .tracks
+            .push(track("b"));
+        super::save_store(&on_disk).expect("the file must rewrite");
+        assert_eq!(super::get(guild, "Cache").await.expect("cached").tracks.len(), 1);
+
+        super::forget_cache().await;
+        assert_eq!(super::get(guild, "Cache").await.expect("reloaded").tracks.len(), 2);
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

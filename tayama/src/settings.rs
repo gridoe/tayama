@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, GuildId, MessageId, RoleId};
 use tokio::sync::Mutex;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub guilds: HashMap<String, GuildSettings>,
@@ -64,12 +64,31 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// Serialises read-modify-write cycles within this process.
-static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+/// The parsed file, read once. One process is the only writer, so the cache
+/// cannot go stale except through [`forget_cache`] (tests).
+static STATE: LazyLock<Mutex<Option<Settings>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Tests point the loader at a scratch file instead of the real data dir.
+#[cfg(test)]
+static TEST_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 fn path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_PATH.lock().expect("test path").clone() {
+        return path;
+    }
     let dir = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
     PathBuf::from(dir).join("settings.json")
+}
+
+#[cfg(test)]
+fn set_test_path(path: Option<PathBuf>) {
+    *TEST_PATH.lock().expect("test path") = path;
+}
+
+#[cfg(test)]
+async fn forget_cache() {
+    *STATE.lock().await = None;
 }
 
 fn load() -> Settings {
@@ -98,27 +117,29 @@ fn parse_channel(value: Option<&String>) -> Option<ChannelId> {
 }
 
 pub async fn request_channel(guild_id: GuildId) -> Option<ChannelId> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     let guild = settings.guilds.get(&guild_id.get().to_string())?;
     parse_channel(guild.request_channel.as_ref())
 }
 
 pub async fn set_request_channel(guild_id: GuildId, channel: Option<ChannelId>) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
     entry.request_channel = channel.map(|id| id.get().to_string());
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// Whether a panel jump drops the tracks it skips over (default: yes).
 pub async fn jump_skips(guild_id: GuildId) -> bool {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     settings
         .guilds
         .get(&guild_id.get().to_string())
@@ -126,20 +147,22 @@ pub async fn jump_skips(guild_id: GuildId) -> bool {
 }
 
 pub async fn set_jump_skips(guild_id: GuildId, skips: bool) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
     entry.jump_skips = skips;
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// The voice channel `/stay` keeps the bot in, if stay mode is on.
 pub async fn stay_channel(guild_id: GuildId) -> Option<ChannelId> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     settings
         .guilds
         .get(&guild_id.get().to_string())
@@ -147,20 +170,22 @@ pub async fn stay_channel(guild_id: GuildId) -> Option<ChannelId> {
 }
 
 pub async fn set_stay_channel(guild_id: GuildId, channel: Option<ChannelId>) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
     entry.stay_channel = channel.map(|id| id.get().to_string());
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// Every guild with stay mode on, for the rejoin on startup.
 pub async fn stay_channels() -> Vec<(GuildId, ChannelId)> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     settings
         .guilds
         .iter()
@@ -173,8 +198,8 @@ pub async fn stay_channels() -> Vec<(GuildId, ChannelId)> {
 }
 
 pub async fn dj_role(guild_id: GuildId) -> Option<RoleId> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     settings
         .guilds
         .get(&guild_id.get().to_string())
@@ -183,14 +208,16 @@ pub async fn dj_role(guild_id: GuildId) -> Option<RoleId> {
 }
 
 pub async fn set_dj_role(guild_id: GuildId, role: Option<RoleId>) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
     entry.dj_role = role.map(|id| id.get().to_string());
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// Whether DJ mode is currently enforced.
@@ -199,20 +226,22 @@ pub async fn dj_mode(guild_id: GuildId) -> bool {
 }
 
 pub async fn set_dj_mode(guild_id: GuildId, enabled: bool) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
     entry.dj_mode = Some(enabled);
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// The role that should gate playback right now, if any.
 pub async fn dj_enforced(guild_id: GuildId) -> Option<RoleId> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     let guild = settings.guilds.get(&guild_id.get().to_string())?;
     let role = guild.dj_role.as_ref().and_then(|role| parse_role(role));
     enforced(role, guild.dj_mode)
@@ -234,8 +263,8 @@ fn enforced(role: Option<RoleId>, mode: Option<bool>) -> Option<RoleId> {
 
 /// The pinned panel message for a guild, if one was deployed.
 pub async fn panel(guild_id: GuildId) -> Option<(ChannelId, MessageId)> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     let guild = settings.guilds.get(&guild_id.get().to_string())?;
     let channel = parse_channel(guild.panel_channel.as_ref())?;
     let message = guild
@@ -249,8 +278,8 @@ pub async fn panel(guild_id: GuildId) -> Option<(ChannelId, MessageId)> {
 
 /// Every guild that has a deployed panel.
 pub async fn panels() -> Vec<(GuildId, ChannelId, MessageId)> {
-    let _guard = LOCK.lock().await;
-    let settings = load();
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
     settings
         .guilds
         .iter()
@@ -274,8 +303,8 @@ pub async fn set_setup(
     channel: ChannelId,
     message: MessageId,
 ) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
@@ -283,13 +312,15 @@ pub async fn set_setup(
     entry.request_channel = Some(channel.get().to_string());
     entry.panel_channel = Some(channel.get().to_string());
     entry.panel_message = Some(message.get().to_string());
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// Update only the panel message id, after the message was re-posted.
 pub async fn set_panel(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
@@ -297,31 +328,37 @@ pub async fn set_panel(guild_id: GuildId, channel: ChannelId, message: MessageId
     entry.request_channel = Some(channel.get().to_string());
     entry.panel_channel = Some(channel.get().to_string());
     entry.panel_message = Some(message.get().to_string());
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 pub async fn clear_panel(guild_id: GuildId) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
         .guilds
         .entry(guild_id.get().to_string())
         .or_default();
     entry.panel_channel = None;
     entry.panel_message = None;
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 /// Forget everything `/setup` stored for a guild.
 pub async fn clear_setup(guild_id: GuildId) -> Result<()> {
-    let _guard = LOCK.lock().await;
-    let mut settings = load();
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
     if let Some(entry) = settings.guilds.get_mut(&guild_id.get().to_string()) {
         entry.request_channel = None;
         entry.panel_channel = None;
         entry.panel_message = None;
     }
-    save(&settings)
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -385,6 +422,44 @@ mod tests {
         assert_eq!(back.stay_channel.as_deref(), Some("9"));
         assert_eq!(back.dj_role.as_deref(), Some("8"));
         assert!(back.dj_mode.is_none());
+    }
+
+    #[tokio::test]
+    async fn cache_serves_reads_until_it_is_forgotten() {
+        use serenity::all::{ChannelId, GuildId};
+
+        let dir = std::env::temp_dir().join(format!("tayama-settings-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("settings.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(4242);
+        super::set_request_channel(guild, Some(ChannelId::new(1111)))
+            .await
+            .expect("the setting must save");
+
+        // Change the file behind the cache's back: reads must not notice.
+        let mut on_disk = super::load();
+        on_disk
+            .guilds
+            .get_mut("4242")
+            .expect("guild entry")
+            .request_channel = Some("2222".to_owned());
+        super::save(&on_disk).expect("the file must rewrite");
+        assert_eq!(
+            super::request_channel(guild).await,
+            Some(ChannelId::new(1111))
+        );
+
+        super::forget_cache().await;
+        assert_eq!(
+            super::request_channel(guild).await,
+            Some(ChannelId::new(2222))
+        );
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
