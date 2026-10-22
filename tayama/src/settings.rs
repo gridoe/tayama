@@ -179,7 +179,7 @@ pub async fn dj_role(guild_id: GuildId) -> Option<RoleId> {
         .guilds
         .get(&guild_id.get().to_string())
         .and_then(|guild| guild.dj_role.as_ref())
-        .and_then(parse_role)
+        .and_then(|role| parse_role(role))
 }
 
 pub async fn set_dj_role(guild_id: GuildId, role: Option<RoleId>) -> Result<()> {
@@ -214,11 +214,11 @@ pub async fn dj_enforced(guild_id: GuildId) -> Option<RoleId> {
     let _guard = LOCK.lock().await;
     let settings = load();
     let guild = settings.guilds.get(&guild_id.get().to_string())?;
-    let role = guild.dj_role.as_ref().and_then(parse_role);
+    let role = guild.dj_role.as_ref().and_then(|role| parse_role(role));
     enforced(role, guild.dj_mode)
 }
 
-fn parse_role(value: &String) -> Option<RoleId> {
+fn parse_role(value: &str) -> Option<RoleId> {
     value.parse::<u64>().ok().map(RoleId::new)
 }
 

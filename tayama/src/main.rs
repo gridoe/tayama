@@ -1079,7 +1079,7 @@ async fn delete_playlist(
     }
 }
 
-fn tracks_phrase(count: usize) -> String {
+pub(crate) fn tracks_phrase(count: usize) -> String {
     if count == 1 {
         "1 track".to_owned()
     } else {
@@ -1471,18 +1471,23 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
     }
 }
 
+/// Setup, teardown and `requestchannel` are for server managers; Discord grants
+/// Administrator everything, so it must count too.
+fn may_manage_guild(command: &CommandInteraction) -> bool {
+    command.member.as_ref().is_some_and(|member| {
+        member.permissions.is_some_and(|permissions| {
+            permissions.contains(Permissions::MANAGE_GUILD)
+                || permissions.contains(Permissions::ADMINISTRATOR)
+        })
+    })
+}
+
 async fn setup_command(
     ctx: &Context,
     command: &CommandInteraction,
     guild_id: GuildId,
 ) -> Result<String, String> {
-    let may_manage = command.member.as_ref().is_some_and(|member| {
-        member.permissions.is_some_and(|permissions| {
-            permissions.contains(Permissions::MANAGE_GUILD)
-                || permissions.contains(Permissions::ADMINISTRATOR)
-        })
-    });
-    if !may_manage {
+    if !may_manage_guild(command) {
         return Err("You need the Manage Server permission.".to_owned());
     }
     if !text_requests_enabled() {
@@ -1504,13 +1509,7 @@ async fn teardown_command(
     command: &CommandInteraction,
     guild_id: GuildId,
 ) -> Result<String, String> {
-    let may_manage = command.member.as_ref().is_some_and(|member| {
-        member.permissions.is_some_and(|permissions| {
-            permissions.contains(Permissions::MANAGE_GUILD)
-                || permissions.contains(Permissions::ADMINISTRATOR)
-        })
-    });
-    if !may_manage {
+    if !may_manage_guild(command) {
         return Err("You need the Manage Server permission.".to_owned());
     }
     let delete_channel = command
@@ -1526,12 +1525,7 @@ async fn set_request_channel(
     command: &CommandInteraction,
     guild_id: GuildId,
 ) -> Result<String, String> {
-    let may_manage = command.member.as_ref().is_some_and(|member| {
-        member
-            .permissions
-            .is_some_and(|permissions| permissions.contains(Permissions::MANAGE_GUILD))
-    });
-    if !may_manage {
+    if !may_manage_guild(command) {
         return Err("You need the Manage Server permission.".to_owned());
     }
     if panel::has_panel(guild_id) {

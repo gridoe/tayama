@@ -56,7 +56,7 @@ pub fn parse_link(raw: &str) -> Option<(Kind, String)> {
     }
 
     let url = reqwest::Url::parse(raw).ok()?;
-    if url.host_str()?.to_ascii_lowercase() != "open.spotify.com" {
+    if !url.host_str()?.eq_ignore_ascii_case("open.spotify.com") {
         return None;
     }
     let segments: Vec<&str> = url.path_segments()?.collect();

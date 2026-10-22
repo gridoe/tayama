@@ -4,8 +4,10 @@
 //!   cargo run --example resolve_probe -- <video-id-or-url>
 
 #[path = "../src/proxy.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod proxy;
 #[path = "../src/resolve.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod resolve;
 
 #[tokio::main]

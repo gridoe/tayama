@@ -3,6 +3,7 @@
 //!   cargo run --example radio_probe -- voAu0YRWUNE
 
 #[path = "../src/search.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod search;
 
 #[tokio::main]

@@ -3,8 +3,10 @@
 //!   cargo run --example spotify_probe -- "https://open.spotify.com/album/…"
 
 #[path = "../src/search.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod search;
 #[path = "../src/spotify.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod spotify;
 
 #[tokio::main]

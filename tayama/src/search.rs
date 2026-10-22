@@ -209,12 +209,11 @@ fn song_from_item(item: PlaylistItem, title: &mut Option<String>) -> Option<Song
             duration: video.duration,
         }),
         PlaylistItem::UploadSong(song) => {
-            if title.is_none() {
-                if let Some(album) = song.album.as_ref() {
-                    if !album.name.trim().is_empty() {
-                        *title = Some(album.name.trim().to_owned());
-                    }
-                }
+            if title.is_none()
+                && let Some(album) = song.album.as_ref()
+                && !album.name.trim().is_empty()
+            {
+                *title = Some(album.name.trim().to_owned());
             }
             Some(SongHit {
                 video_id: song.video_id.get_raw().to_owned(),

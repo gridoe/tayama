@@ -57,14 +57,14 @@ pub async fn resolve(video_id: &str) -> Result<Resolved> {
 
         // "Sign in to confirm you're not a bot" is tied to the visitor as much
         // as to the address; the refusal carries a fresh visitorData that works.
-        if attempt == 0 && status == "LOGIN_REQUIRED" {
-            if let Some(issued) = response
+        if attempt == 0
+            && status == "LOGIN_REQUIRED"
+            && let Some(issued) = response
                 .pointer("/responseContext/visitorData")
                 .and_then(Value::as_str)
-            {
-                visitor = Some(issued.to_owned());
-                continue;
-            }
+        {
+            visitor = Some(issued.to_owned());
+            continue;
         }
 
         let reason = response

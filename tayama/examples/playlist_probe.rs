@@ -4,6 +4,7 @@
 //!   cargo run --example playlist_probe -- OLAK5uy_…
 
 #[path = "../src/search.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod search;
 
 /// Accept either a bare id or a link containing `list=`.

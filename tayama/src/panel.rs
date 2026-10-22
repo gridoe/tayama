@@ -24,9 +24,9 @@ use crate::queue::{self, Current, Queued};
 use crate::{actions, permissions, settings};
 
 // Apple system palette: one accent per state, nothing else is coloured.
-const ACCENT_PLAYING: u32 = 0xFA23_3B;
-const ACCENT_PAUSED: u32 = 0xFF9F_0A;
-const ACCENT_IDLE: u32 = 0x8E8E_93;
+const ACCENT_PLAYING: u32 = 0x00FA_233B;
+const ACCENT_PAUSED: u32 = 0x00FF_9F0A;
+const ACCENT_IDLE: u32 = 0x008E_8E93;
 
 const SEGMENTS: usize = 16;
 const FILLED: char = '━';

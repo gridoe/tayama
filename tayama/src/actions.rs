@@ -322,7 +322,7 @@ async fn queue_request(
             Some(total) => format!("Added the first {n} of {total} tracks · {label}"),
             None => format!("Added the first {n} tracks · {label}"),
         },
-        (n, false) => format!("Added {n} tracks · {label}"),
+        (n, false) => format!("Added {} · {label}", crate::tracks_phrase(n)),
     };
     if let Some(note) = note {
         message.push_str(&format!(" ({note})"));
@@ -359,7 +359,7 @@ pub async fn play_saved(
         .await;
     }
     queue::ensure_playing(Arc::clone(songbird), guild_id).await;
-    Ok(format!("Added {} tracks · {name}", tracks.len()))
+    Ok(format!("Added {} · {name}", crate::tracks_phrase(tracks.len())))
 }
 
 /// Queue a file already saved on the host, with the given title.

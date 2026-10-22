@@ -3,6 +3,7 @@
 //!   cargo run --example search_probe -- "hana ni natte"
 
 #[path = "../src/search.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
 mod search;
 
 #[tokio::main]
