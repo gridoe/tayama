@@ -40,7 +40,8 @@ A manual pass through every command is in [CHECKLIST.md](CHECKLIST.md).
   queue-jump menu, with the current track, progress bar, album art and `Up Next`.
 - Autoplay continues with the YouTube Music radio for the last track once the
   queue runs out, adding up to ten related tracks per refill (one radio request;
-  `/stop` ends the session instead of starting the radio).
+  `/stop` ends the session instead of starting the radio). The on/off choice is
+  saved, so a restart keeps it.
 - `/teardown` undoes it: the panel goes, the channel stops being managed, and
   `delete_channel:true` removes the channel as well.
 - `/playlist save name:<name>` keeps the current queue under a name;
@@ -169,8 +170,8 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 - One managed channel and one panel per guild.
 - A pasted playlist queues at most its first 50 tracks; the reply says how many
   the playlist holds when YouTube reports a total.
-- Queue and panel state are in memory; only channel/message/voice ids are persisted
-  (autoplay resets to off after a restart).
+- The queue itself is in memory; per-guild settings (autoplay, jump mode, DJ
+  role/mode, stay, channel and panel ids) survive a restart.
 - The bot leaves voice after 15 minutes alone unless `/stay` is on; it never joins
   a channel on its own.
 - Spotify matching uses YouTube Music search, so obscure or region-locked tracks

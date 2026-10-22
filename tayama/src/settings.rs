@@ -40,6 +40,10 @@ pub struct GuildSettings {
     /// which is how the bot behaved before the toggle existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dj_mode: Option<bool>,
+    /// Whether the queue continues with the YouTube Music radio when it runs
+    /// dry. Off by default, and stored so a restart keeps the panel's choice.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub autoplay: bool,
 }
 
 impl Default for GuildSettings {
@@ -52,6 +56,7 @@ impl Default for GuildSettings {
             stay_channel: None,
             dj_role: None,
             dj_mode: None,
+            autoplay: false,
         }
     }
 }
@@ -62,6 +67,10 @@ fn default_true() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The parsed file, read once. One process is the only writer, so the cache
@@ -238,6 +247,29 @@ pub async fn set_dj_mode(guild_id: GuildId, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether autoplay is on for this guild.
+pub async fn autoplay(guild_id: GuildId) -> bool {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .is_some_and(|guild| guild.autoplay)
+}
+
+pub async fn set_autoplay(guild_id: GuildId, enabled: bool) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.autoplay = enabled;
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
 /// The role that should gate playback right now, if any.
 pub async fn dj_enforced(guild_id: GuildId) -> Option<RoleId> {
     let mut state = STATE.lock().await;
@@ -365,6 +397,9 @@ pub async fn clear_setup(guild_id: GuildId) -> Result<()> {
 mod tests {
     use super::{GuildSettings, Settings};
 
+    /// The tests below swap the global data path, so they must not overlap.
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[test]
     fn old_settings_files_still_load() {
         let old = r#"{"guilds":{"123":{"request_channel":"456"}}}"#;
@@ -376,6 +411,7 @@ mod tests {
         assert!(guild.jump_skips);
         assert!(guild.stay_channel.is_none());
         assert!(guild.dj_role.is_none());
+        assert!(!guild.autoplay);
     }
 
     #[test]
@@ -428,6 +464,7 @@ mod tests {
     async fn cache_serves_reads_until_it_is_forgotten() {
         use serenity::all::{ChannelId, GuildId};
 
+        let _guard = TEST_LOCK.lock().await;
         let dir = std::env::temp_dir().join(format!("tayama-settings-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::set_test_path(Some(dir.join("settings.json")));
@@ -456,6 +493,36 @@ mod tests {
             super::request_channel(guild).await,
             Some(ChannelId::new(2222))
         );
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn playback_settings_survive_a_restart() {
+        use serenity::all::{GuildId, RoleId};
+
+        let _guard = TEST_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("tayama-settings-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("settings.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(4343);
+        super::set_autoplay(guild, true).await.expect("autoplay");
+        super::set_jump_skips(guild, false).await.expect("jumpsongs");
+        super::set_dj_role(guild, Some(RoleId::new(77)))
+            .await
+            .expect("dj role");
+        super::set_dj_mode(guild, true).await.expect("dj mode");
+
+        // A restart forgets the cache and reads the file again.
+        super::forget_cache().await;
+        assert!(super::autoplay(guild).await);
+        assert!(!super::jump_skips(guild).await);
+        assert_eq!(super::dj_role(guild).await, Some(RoleId::new(77)));
+        assert!(super::dj_mode(guild).await);
 
         super::set_test_path(None);
         super::forget_cache().await;

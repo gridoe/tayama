@@ -15,7 +15,7 @@ use songbird::{Event, EventContext, EventHandler, Songbird, TrackEvent};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-use crate::{panel, proxy, resolve};
+use crate::{panel, proxy, resolve, settings};
 
 /// Shared HTTP client handed to songbird's HTTP source. It must be the same
 /// reqwest version songbird links against (0.12).
@@ -230,8 +230,6 @@ pub struct GuildState {
     /// panel jump back to zero.
     pub last_info: Mutex<Option<(Duration, bool, bool)>>,
     pub volume: Mutex<f32>,
-    /// Continue with the YouTube Music radio when the queue runs out.
-    pub autoplay: Mutex<bool>,
     /// Bumped by `/stop`: a track that was already being prepared must not
     /// start after the user asked for silence.
     pub play_token: Mutex<u64>,
@@ -251,7 +249,6 @@ impl Default for GuildState {
             preparing: Mutex::new(false),
             last_info: Mutex::new(None),
             volume: Mutex::new(1.0),
-            autoplay: Mutex::new(false),
             play_token: Mutex::new(0),
             stop_requested: Mutex::new(false),
             proxy: Mutex::new(None),
@@ -384,7 +381,8 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
         )
     };
     let volume = *state.volume.lock().await;
-    let autoplay = *state.autoplay.lock().await;
+    // Autoplay is a saved guild setting, so it survives restarts and `/leave`.
+    let autoplay = settings::autoplay(guild_id).await;
     let handle = state.current.lock().await.clone();
     let active = handle.is_some();
     let (position, paused, looping) = match handle {
@@ -455,12 +453,14 @@ pub async fn set_volume(guild_id: GuildId, volume: f32) -> Result<f32, String> {
     Ok(volume)
 }
 
-/// Flip autoplay and report the new state.
-pub async fn toggle_autoplay(guild_id: GuildId) -> bool {
-    let state = state_for(guild_id);
-    let mut autoplay = state.autoplay.lock().await;
-    *autoplay = !*autoplay;
-    *autoplay
+/// Flip autoplay and report the new state. The choice is saved, so a restart
+/// or `/leave` does not quietly turn the radio back off.
+pub async fn toggle_autoplay(guild_id: GuildId) -> Result<bool, String> {
+    let enabled = !settings::autoplay(guild_id).await;
+    settings::set_autoplay(guild_id, enabled)
+        .await
+        .map_err(|err| format!("could not save autoplay: {err}"))?;
+    Ok(enabled)
 }
 
 /// Remember that the user asked for silence, so the radio does not restart.
@@ -741,7 +741,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
         let next = state.queue.lock().await.pop_front();
         let Some(track) = next else {
             let stopped = *state.stop_requested.lock().await;
-            if !stopped && *state.autoplay.lock().await {
+            if !stopped && settings::autoplay(guild_id).await {
                 let added = refill_from_radio(guild_id).await;
                 if added > 0 {
                     info!(%guild_id, added, "autoplay queued related tracks");

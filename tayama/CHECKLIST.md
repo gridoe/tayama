@@ -256,10 +256,12 @@ panel):
 
 ## 13. Persistence and recovery
 
-- [ ] After a restart: settings survive (`jumpsongs`, DJ role/mode, stay,
-      request channel, panel ids).
+- [ ] After a restart: settings survive (`autoplay` on/off, `jumpsongs`, DJ
+      role/mode, stay, request channel, panel ids), and the panel's autoplay and
+      loop buttons show the saved state.
 - [ ] Saved playlists survive.
-- [ ] The queue, current track, history, and autoplay do **not** survive.
+- [ ] The queue, current track, history and the queued radio tracks do **not**
+      survive; autoplay itself comes back on if it was on.
 - [ ] The panel is restored and still pinned; no duplicate panel.
 - [ ] Both guilds still have all 28 commands; a newly joined guild gets them.
 - [ ] The panel keeps its buttons and jump menu after a restart.
@@ -299,8 +301,8 @@ panel):
 
 ## Known limits (do not count as failures)
 
-- The queue, current track, history, and autoplay are in memory; only settings,
-  playlists and panel ids persist.
+- The queue, current track and history are in memory; settings (including
+  autoplay on/off), playlists and panel ids persist.
 - The panel may re-post itself (new pinned message) when Discord throttles a
   long-lived message; that is the self-heal, at most every 30 minutes.
 - `/search` is ephemeral to the person who ran it; the `!` picker is the shared

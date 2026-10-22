@@ -1005,7 +1005,7 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
             }
         }),
         Action::Autoplay => {
-            let autoplay = queue::toggle_autoplay(guild_id).await;
+            let autoplay = queue::toggle_autoplay(guild_id).await?;
             Ok(if autoplay {
                 "Autoplay on"
             } else {
