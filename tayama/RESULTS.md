@@ -116,7 +116,7 @@ Both played all three tracks with no warnings or errors.
 
 | Metric | Before | After |
 |---|---|---|
-| aarch64 binary (stripped) | 19.3 MiB / 20,234,096 B | **12.9 MiB / 13,538,368 B** |
+| aarch64 binary (stripped) | 19.3 MiB / 20,234,096 B | **12.9 MiB / 13,538,368 B** (14.6 MiB / 15,352,896 B with unwinding restored, see below) |
 | `Cargo.lock` packages | 491 | **448** |
 | `cargo tree` lines | 1086 | **959** |
 | RSS over the run | 22.6 MB avg / 24 MB max | **14.8 MB avg / 15 MB max** |
@@ -148,8 +148,13 @@ What changed:
   click and 30 s idle check.
 - **The proxy streams each upstream chunk** as it arrives instead of buffering a
   whole 1 MiB range before writing.
-- **`MALLOC_ARENA_MAX=2`** in the unit and **fat LTO + `panic = "abort"`** in the
-  release profile.
+- **`MALLOC_ARENA_MAX=2`** in the unit and **fat LTO** in the release profile.
+- `panic = "abort"` was tried and then reverted. Under abort, one user-triggerable
+  panic (an overflowing `seek`, since fixed, or a decoder panic on an uploaded
+  file) killed the whole process and every queue. Unwinding keeps the panic inside
+  that event or that guild's mixer. The cost is +1.8 MB on disk (13,550,656 →
+  15,352,896 B, same commit); the unwind tables are not loaded into memory unless
+  a panic happens.
 
 ---
 
