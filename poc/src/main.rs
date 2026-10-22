@@ -191,11 +191,20 @@ impl EventHandler for Handler {
             return;
         }
 
-        // Delete first: the channel is a control surface, not a conversation.
-        let _ = message.delete(&ctx.http).await;
-
         let content = message.content.trim().to_owned();
+        let audio = message.attachments.iter().any(is_audio_attachment);
+
+        // Delete first: the channel is a control surface, not a conversation.
+        // An attachment is the exception: its CDN link dies with the message, so
+        // the file is copied out first and the message goes right after.
+        if !audio {
+            remove_message(&ctx, &message).await;
+        }
+
         if content.chars().count() > 500 {
+            if audio {
+                remove_message(&ctx, &message).await;
+            }
             feedback(
                 &ctx,
                 guild_id,
@@ -207,6 +216,9 @@ impl EventHandler for Handler {
             return;
         }
         if !permissions::allowed_partial(message.member.as_deref()) {
+            if audio {
+                remove_message(&ctx, &message).await;
+            }
             feedback(
                 &ctx,
                 guild_id,
@@ -218,6 +230,9 @@ impl EventHandler for Handler {
             return;
         }
         if !cooldown_ok(message.author.id) {
+            if audio {
+                remove_message(&ctx, &message).await;
+            }
             feedback(&ctx, guild_id, channel_id, false, "Slow down a moment.").await;
             return;
         }
@@ -233,8 +248,9 @@ impl EventHandler for Handler {
         };
 
         // A dropped file is a request, whether or not it has a caption.
-        if message.attachments.iter().any(is_audio_attachment) {
+        if audio {
             let result = queue_attachments(&ctx, guild_id, &message, by).await;
+            remove_message(&ctx, &message).await;
             report(&ctx, guild_id, channel_id, result).await;
             return;
         }
@@ -446,6 +462,10 @@ async fn feedback(
         let text = if ok { text } else { format!("⚠️ {text}") };
         notify(ctx, channel_id, text, 10).await;
     }
+}
+
+async fn remove_message(ctx: &Context, message: &Message) {
+    let _ = message.delete(&ctx.http).await;
 }
 
 async fn report(
