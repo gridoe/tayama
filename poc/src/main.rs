@@ -1092,6 +1092,7 @@ async fn open_search_from_text(
     let hits = match search::search_songs(query, 10).await {
         Ok(hits) => hits,
         Err(err) => {
+            warn!(%query, error = %err, "search failed");
             feedback(
                 ctx,
                 guild_id,
@@ -1164,6 +1165,7 @@ async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: G
     let hits = match search::search_songs(&query, 10).await {
         Ok(hits) => hits,
         Err(err) => {
+            warn!(%query, error = %err, "search failed");
             respond(ctx, command, format!("⚠️ search failed: {err}")).await;
             return;
         }
@@ -1304,12 +1306,16 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         return;
     }
 
-    // The session carries the guild, so a picker still knows where to queue
-    // even though the component itself has no guild context in some clients.
+    // The guild comes from the interaction; the in-memory session is only a
+    // cache of the search metadata. A restart loses it, but the selected option
+    // carries the video id, so the picker can still queue the choice.
     let session = SEARCHES
         .get(&message_id)
         .map(|session| (session.guild_id, session.hits.clone()));
-    let Some((session_guild, hits)) = session else {
+    let guild_id = component
+        .guild_id
+        .or_else(|| session.as_ref().map(|(guild, _)| *guild));
+    let Some(guild_id) = guild_id else {
         edit_picker(
             ctx,
             component,
@@ -1321,8 +1327,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         .await;
         return;
     };
-
-    let guild_id = component.guild_id.unwrap_or(session_guild);
+    let hits = session.map(|(_, hits)| hits).unwrap_or_default();
     if component.member.is_some() && !permissions::allowed_member(component.member.as_ref()) {
         edit_picker(
             ctx,
@@ -1414,6 +1419,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         }
         // Keep the picker so the user can retry once they have joined voice.
         Err(text) => {
+            warn!(%guild_id, error = %text, "could not queue a search result");
             edit_picker(
                 ctx,
                 component,
