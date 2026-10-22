@@ -533,9 +533,11 @@ async fn create_managed_channel(
 
     let allow_everyone = Permissions::VIEW_CHANNEL
         | Permissions::SEND_MESSAGES
-        | Permissions::READ_MESSAGE_HISTORY;
+        | Permissions::READ_MESSAGE_HISTORY
+        // Dropping an audio file into the channel is a request, so uploading
+        // has to stay possible.
+        | Permissions::ATTACH_FILES;
     let deny_everyone = Permissions::ADD_REACTIONS
-        | Permissions::ATTACH_FILES
         | Permissions::EMBED_LINKS
         | Permissions::MENTION_EVERYONE
         | Permissions::SEND_TTS_MESSAGES
