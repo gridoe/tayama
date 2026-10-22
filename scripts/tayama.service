@@ -9,6 +9,8 @@ Type=simple
 WorkingDirectory=/opt/tayama
 EnvironmentFile=/opt/tayama/tayama.env
 Environment=RUST_BACKTRACE=1
+# Keep glibc from reserving one 64 MiB arena per busy thread on a 1.9 GiB box.
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/opt/tayama/tayama
 Restart=always
 RestartSec=5
