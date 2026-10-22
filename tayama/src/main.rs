@@ -215,7 +215,14 @@ impl EventHandler for Handler {
             .await;
             return;
         }
-        if !permissions::allowed_partial(message.member.as_deref()) {
+        // Gateway messages arrive without resolved permissions, so the
+        // administrator flag comes from the cache instead.
+        let is_admin = ctx
+            .cache
+            .guild(guild_id)
+            .is_some_and(|guild| permissions::is_guild_admin(&guild, message.author.id));
+
+        if !permissions::allowed_requester(message.member.as_deref(), is_admin) {
             if audio {
                 remove_message(&ctx, &message).await;
             }
@@ -265,7 +272,11 @@ impl EventHandler for Handler {
 
         let control = control_for(&content);
         if control.as_ref().is_some_and(Control::changes_playback)
-            && !permissions::is_dj(message.member.as_deref(), settings::dj_enforced(guild_id).await)
+            && !permissions::is_dj_requester(
+                message.member.as_deref(),
+                settings::dj_enforced(guild_id).await,
+                is_admin,
+            )
         {
             feedback(&ctx, guild_id, channel_id, false, "Only the DJ can do that.").await;
             return;

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use serenity::all::{Member, PartialMember, Permissions, RoleId};
+use serenity::all::{Guild, Member, PartialMember, Permissions, RoleId, UserId};
 
 static ALLOWED_ROLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
     std::env::var("ALLOWED_ROLES")
@@ -16,8 +16,8 @@ static ALLOWED_ROLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
         .collect()
 });
 
-fn allowed(permissions: Option<Permissions>, roles: &[RoleId]) -> bool {
-    if permissions.is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR)) {
+fn allowed(permissions: Option<Permissions>, roles: &[RoleId], is_admin: bool) -> bool {
+    if is_admin || permissions.is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR)) {
         return true;
     }
     if ALLOWED_ROLES.is_empty() {
@@ -29,20 +29,28 @@ fn allowed(permissions: Option<Permissions>, roles: &[RoleId]) -> bool {
 }
 
 pub fn allowed_member(member: Option<&Member>) -> bool {
-    member.is_some_and(|member| allowed(member.permissions, &member.roles))
+    member.is_some_and(|member| allowed(member.permissions, &member.roles, false))
 }
 
-pub fn allowed_partial(member: Option<&PartialMember>) -> bool {
-    member.is_some_and(|member| allowed(member.permissions, &member.roles))
+/// A request typed into the channel. Discord leaves `PartialMember::permissions`
+/// empty for gateway messages, so the administrator flag is computed from the
+/// cache by the caller and passed in.
+pub fn allowed_requester(member: Option<&PartialMember>, is_admin: bool) -> bool {
+    member.is_some_and(|member| allowed(member.permissions, &member.roles, is_admin))
 }
 
-/// Whether the member may use playback controls when a DJ role is configured.
-/// Administrators always pass; no configured role means everyone does.
-pub fn is_dj(member: Option<&PartialMember>, dj_role: Option<RoleId>) -> bool {
+/// Whether the requester may use playback controls when a DJ role is
+/// configured. Administrators always pass; no configured role means everyone
+/// does.
+pub fn is_dj_requester(
+    member: Option<&PartialMember>,
+    dj_role: Option<RoleId>,
+    is_admin: bool,
+) -> bool {
     match dj_role {
         None => true,
         Some(role) => member.is_some_and(|member| {
-            member.roles.contains(&role) || is_admin(member.permissions)
+            is_admin || member.roles.contains(&role) || has_admin(member.permissions)
         }),
     }
 }
@@ -51,12 +59,26 @@ pub fn is_dj(member: Option<&PartialMember>, dj_role: Option<RoleId>) -> bool {
 pub fn is_dj_member(member: Option<&Member>, dj_role: Option<RoleId>) -> bool {
     match dj_role {
         None => true,
-        Some(role) => {
-            member.is_some_and(|member| member.roles.contains(&role) || is_admin(member.permissions))
-        }
+        Some(role) => member.is_some_and(|member| {
+            member.roles.contains(&role) || has_admin(member.permissions)
+        }),
     }
 }
 
-fn is_admin(permissions: Option<Permissions>) -> bool {
+/// Whether a guild member holds ADMINISTRATOR, according to the cache.
+///
+/// Gateway events do not carry resolved permissions, so typed requests need
+/// this lookup. Call it with a cloned guild so no cache guard is held.
+pub fn is_guild_admin(guild: &Guild, user: UserId) -> bool {
+    if guild.owner_id == user {
+        return true;
+    }
+    guild
+        .members
+        .get(&user)
+        .is_some_and(|member| guild.member_permissions(member).contains(Permissions::ADMINISTRATOR))
+}
+
+fn has_admin(permissions: Option<Permissions>) -> bool {
     permissions.is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR))
 }
