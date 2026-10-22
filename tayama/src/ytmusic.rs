@@ -199,12 +199,17 @@ pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
         "videoId": video_id,
     });
     let response = call("next", body).await.context("radio lookup failed")?;
+    Ok(radio_hits(&response, video_id, limit))
+}
+
+/// The radio's tracks, without the seed itself and without repeats.
+fn radio_hits(response: &Value, seed: &str, limit: usize) -> Vec<SongHit> {
     let mut seen = std::collections::HashSet::new();
-    Ok(renderers(&response, "playlistPanelVideoRenderer")
+    renderers(response, "playlistPanelVideoRenderer")
         .into_iter()
         .filter_map(|row| {
             let id = row.get("videoId")?.as_str()?;
-            (id != video_id && seen.insert(id.to_owned())).then(|| SongHit {
+            (id != seed && seen.insert(id.to_owned())).then(|| SongHit {
                 video_id: id.to_owned(),
                 title: row
                     .get("title")
@@ -218,7 +223,7 @@ pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
             })
         })
         .take(limit)
-        .collect())
+        .collect()
 }
 
 /// Fetch the tracks of a playlist or album audio playlist.
@@ -466,6 +471,15 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(RADIO).expect("fixture json");
         let rows = super::renderers(&value, "playlistPanelVideoRenderer");
         assert_eq!(rows.len(), 3, "the fixture has the seed and two tracks");
+
+        let ids = |limit| {
+            super::radio_hits(&value, "voAu0YRWUNE", limit)
+                .into_iter()
+                .map(|hit| hit.video_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(10), ["d6NPs3OQIAU", "0KdiViqaK5E"]);
+        assert_eq!(ids(1), ["d6NPs3OQIAU"]);
     }
 
     #[test]
