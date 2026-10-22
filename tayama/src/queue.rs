@@ -19,7 +19,16 @@ use crate::{panel, proxy, resolve, settings};
 
 /// Shared HTTP client handed to songbird's HTTP source. It must be the same
 /// reqwest version songbird links against (0.12).
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+///
+/// gzip is off: the feature is on crate-wide for the JSON APIs, and a server
+/// that compressed audio would have its `Content-Length` stripped, leaving the
+/// track without a length and unable to seek.
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_gzip()
+        .build()
+        .expect("cannot build the audio HTTP client")
+});
 
 const HISTORY_LIMIT: usize = 50;
 /// How many queued entries a panel snapshot carries (enough for its 25-option
