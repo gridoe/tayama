@@ -116,13 +116,13 @@ Both played all three tracks with no warnings or errors.
 
 | Metric | Before | After |
 |---|---|---|
-| aarch64 binary (stripped) | 19.3 MiB / 20,234,096 B | **12.9 MiB / 13,550,656 B** |
+| aarch64 binary (stripped) | 19.3 MiB / 20,234,096 B | **12.9 MiB / 13,538,368 B** |
 | `Cargo.lock` packages | 491 | **448** |
 | `cargo tree` lines | 1086 | **959** |
 | RSS over the run | 22.6 MB avg / 24 MB max | **14.8 MB avg / 15 MB max** |
 | CPU over the run | 2.81 % avg | 2.79 % avg |
 | Track gap (`End` → `Playable`) | 0.70 s / 0.86 s | **0.46 s / 0.62 s** |
-| Idle service RSS | ~13 MB | **~9.4 MB** |
+| Idle service RSS | ~13 MB | **~9–11 MB** |
 
 Live probe latency on the desktop, same queries:
 
