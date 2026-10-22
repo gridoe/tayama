@@ -19,7 +19,7 @@ mod voice;
 
 use std::env;
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -75,6 +75,14 @@ struct Handler;
 impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         info!("connected as {}", ready.user.name);
+
+        // A re-identify fires `ready` again; re-registering everything would
+        // reset the panel's edit limiter and rejoin channels on every wobble.
+        static READY_ONCE: OnceLock<()> = OnceLock::new();
+        if READY_ONCE.set(()).is_err() {
+            info!("reconnected; one-time setup already ran");
+            return;
+        }
 
         // Register per guild: guild commands show up instantly, and every
         // server the bot is in (not just one configured id) gets them.
