@@ -1,0 +1,304 @@
+# Tayama manual test checklist
+
+Use this after a deploy or a cluster of changes. Tick each line; add a note when
+the result is not what the arrow says.
+
+## Test setup
+
+- Two accounts: one **admin** (Manage Server + Administrator) and one **member**.
+- A voice channel, and a **DJ role** for the member tests.
+- A scratch guild for the setup/teardown tests if you do not want to tear down the
+  real panel.
+- Sample material: one YouTube video, one playlist/album, one Spotify
+  track/album/playlist, one short track, one audio attachment, one non-audio file.
+- For stay/idle tests: a 15-minute window.
+
+## Command coverage
+
+| Command | Covered by |
+|---|---|
+| `/setup` (`channel`, `name`) | Setup |
+| `/teardown` (`delete_channel`) | Setup |
+| `/join` | Playback |
+| `/leave` | Playback |
+| `/stay` (`enabled`) | Stay |
+| `/djrole` (`role`) | DJ |
+| `/djmode` (`enabled`) | DJ |
+| `/play` (`source`) | Playback, Sources |
+| `/next` (`source`) | Playback |
+| `/search` (`query`) | Search |
+| `/playlist save` | Playlists |
+| `/playlist add` | Playlists |
+| `/playlist play` | Playlists |
+| `/playlist show` | Playlists |
+| `/playlist list` | Playlists |
+| `/playlist delete` | Playlists |
+| `/pause` / `/resume` | Playback |
+| `/skip` | Playback |
+| `/stop` | Playback |
+| `/queue` | Playback |
+| `/nowplaying` | Playback |
+| `/volume` (`percent`) | Playback |
+| `/loop` | Playback |
+| `/shuffle` | Playback |
+| `/jumpsongs` (`enabled`) | Queue |
+| `/back` | Playback |
+| `/clear` | Playback |
+| `/remove` (`position`) | Queue |
+| `/move` (`from`, `to`) | Queue |
+| `/skipto` (`position`) | Queue |
+| `/seek` (`position`) | Playback |
+| `/requestchannel` (`channel`) | Legacy |
+
+## 1. Setup and teardown (admin only)
+
+- [ ] `/setup` with no options creates `#music`, pins the panel, and leaves the
+      panel as the only message in the channel.
+- [ ] `/setup` again repairs the existing panel instead of posting a second one.
+- [ ] `/setup channel:#existing` adopts that channel and purges its history
+      (up to 200 messages); the panel is pinned.
+- [ ] `/setup name:test-channel` uses the custom name.
+- [ ] Deleting the panel while playing brings it back within a couple of ticks.
+- [ ] Deleting the panel while idle brings it back within 5 minutes (periodic
+      existence check).
+- [ ] `/teardown` removes the panel and stops managing the channel.
+- [ ] `/teardown delete_channel:true` deletes the channel too.
+- [ ] A non-admin cannot run `/setup`, `/teardown`, `/djrole`, `/djmode`, or
+      `/requestchannel`.
+- [ ] `/teardown` does not disconnect the bot from voice; use `/leave` for that.
+
+## 2. Playback and transport
+
+- [ ] `/join` joins your voice channel; with no voice channel it says to join one.
+- [ ] `/play <song name>` joins if needed, plays the best match, and shows a
+      confirmation/flash.
+- [ ] `/play <YouTube video URL>` shows the title, artist and thumbnail.
+- [ ] `/play <YouTube playlist or album URL>` queues up to 50 tracks and says how
+      many it took / how many were left.
+- [ ] `/play <watch?v=…&list=…>` starts at the video and continues down the list.
+- [ ] `/play <direct audio URL>` plays it.
+- [ ] `/play <path on the Pi>` plays a host file (the path must exist on the Pi).
+- [ ] `/next <song>` goes ahead of the queue and plays next.
+- [ ] `/next <playlist>` puts up to 50 tracks ahead of the queue.
+- [ ] `/pause` pauses and the panel switches to the paused state.
+- [ ] `/resume` resumes.
+- [ ] `/skip` starts the next track and the panel names it immediately.
+- [ ] `/stop` stops playback, clears the queue, and shows the idle panel.
+- [ ] `/stop` prevents autoplay from restarting the radio.
+- [ ] `/back` returns to the previous track; with no history it errors.
+- [ ] `/loop` toggles looping; the footer shows `Loop on` / `Loop off`.
+- [ ] `/shuffle` shuffles the queue; with fewer than 2 tracks it errors.
+- [ ] `/clear` empties the queue but leaves the current track playing.
+- [ ] `/queue` shows the current track, the next 10, and the remaining count.
+- [ ] `/nowplaying` shows title, artist, position, volume and loop state.
+- [ ] `/volume 0`, `/volume 50`, `/volume 200` apply to the current and following
+      tracks; values outside 0–200 are rejected by Discord.
+- [ ] `/seek 1:30`, `/seek 90`, `/seek +15`, `/seek -15` work; a position past the
+      end clamps to the last second; with nothing playing it errors.
+- [ ] `/seek` works in a queued attachment (local file).
+- [ ] `/leave` disconnects, clears the queue, and turns stay off.
+- [ ] After `/leave`, `/play` rejoins your voice channel.
+
+## 3. Queue editing and jumps
+
+- [ ] Queue four tracks, then `/remove 2` removes the right one.
+- [ ] `/move 1 3` moves the first track to the third position.
+- [ ] `/skipto 3` plays the third track now and keeps the two it skipped.
+- [ ] Invalid positions (`0`, `99`) give a helpful error.
+- [ ] The panel jump menu appears with **one** queued track (one option) and with
+      two or more tracks.
+- [ ] With `/jumpsongs on`, a panel jump drops the tracks in between.
+- [ ] With `/jumpsongs off`, a panel jump keeps them (like `/skipto`).
+- [ ] Typing `jumpsongs` in the channel toggles the same setting.
+- [ ] `/queue` numbering matches `/remove`, `/move`, `/skipto` and the panel menu.
+
+## 4. Search
+
+- [ ] `/search <query>` opens the top-ten picker; choosing a result queues it and
+      the picker closes after a few seconds.
+- [ ] The `/search` picker Cancel button closes it.
+- [ ] `/search` with no results says so; an empty query shows usage.
+- [ ] `!<query>` in the channel posts an in-channel picker that other members can
+      see and use.
+- [ ] Selecting a result while not in voice says to join a voice channel; the
+      picker stays open, and selecting again after joining works.
+- [ ] Open a `!` picker, restart the bot, then select it: it still queues the
+      chosen video (the selected option carries the video id).
+- [ ] `/search` and picker selection are allowed to non-DJ members when DJ mode is
+      on (requests are open).
+- [ ] A search failure is now logged with the query and error in
+      `journalctl -u tayama`.
+
+## 5. Text-channel mode
+
+Type these in the managed channel (each message is deleted; feedback appears in the
+panel):
+
+- [ ] A plain `song name` queues the best match.
+- [ ] `!song name` opens the in-channel picker.
+- [ ] `skip`, `next`, `s` → skip.
+- [ ] `stop` → stop and clear.
+- [ ] `pause` / `resume`.
+- [ ] `np` / `nowplaying` and `queue` / `q` are readable by everyone.
+- [ ] `loop` and `shuffle`.
+- [ ] `jumpsongs` toggles the jump setting.
+- [ ] `remove 3` / `rm 3`, `move 1 3` / `mv 1 3`, `skipto 3` / `sk 3`.
+- [ ] `seek 1:30`.
+- [ ] Extra words (`stop this train`) are treated as a search request, not a
+      command.
+- [ ] `back`, `clear`, `volume` are **not** text controls; they are searched as
+      song names.
+- [ ] Rapid messages are rate-limited with a "Slow down" flash.
+- [ ] A message over 500 characters is rejected.
+- [ ] A non-DJ cannot use the control words when DJ mode is on; `np`/`queue` still
+      work.
+- [ ] The panel and open pickers are kept; other messages are deleted.
+
+## 6. Attachments
+
+- [ ] Upload an `.mp3`; it queues, plays, uses the filename as the title, and the
+      message is deleted.
+- [ ] Try at least `.m4a`/`.ogg`/`.opus`/`.webm`/`.flac`.
+- [ ] Multiple audio attachments in one message all queue.
+- [ ] A non-audio file is rejected with a flash.
+- [ ] A file over 50 MB is rejected.
+- [ ] The file still plays when it is behind another track (copied locally).
+- [ ] Seeking inside an attachment works.
+
+## 7. Playlists
+
+- [ ] `/playlist save name:test` saves the **queued** tracks (the current track is
+      not included); an empty queue errors.
+- [ ] Saving a queue with local files/direct URLs skips them and reports how many
+      were skipped.
+- [ ] `/playlist add name:test` with no `track` saves what is playing.
+- [ ] `/playlist add name:test track:<song / URL / playlist>` adds the resolved
+      YouTube tracks.
+- [ ] `/playlist play name:test` queues the saved tracks and joins voice if needed.
+- [ ] `/playlist show name:test` shows up to 15 tracks and "…and N more".
+- [ ] `/playlist list` shows up to 25 playlists and "…and N more"; with no
+      playlists it explains how to save one.
+- [ ] `/playlist delete name:test` deletes it; an unknown name errors.
+- [ ] The 200-track cap drops overflow instead of failing.
+- [ ] At most 50 playlists per guild; names are capped at 50 characters.
+- [ ] Playlists survive a bot restart.
+
+## 8. Sources
+
+- [ ] Spotify **track** link queues the matched YouTube track.
+- [ ] Spotify **album** queues its tracks (up to 50).
+- [ ] Spotify **playlist** queues up to 50 and says how many were not found.
+- [ ] `spotify:track:…` URIs and `/intl-xx/` links work.
+- [ ] A private/invalid Spotify or YouTube playlist gives an error.
+- [ ] YouTube Music album links work like playlists.
+- [ ] Direct audio URLs and Pi-local files work.
+
+## 9. Panel controls and refresh
+
+- [ ] Previous, play/pause, next, loop, autoplay, stop all work.
+- [ ] The jump menu works with one queued track (one option) and with several.
+- [ ] The clock advances about every 2 seconds while playing.
+- [ ] The buttons and jump menu remain after several clock ticks (progress edits
+      no longer resend unchanged components).
+- [ ] Idle and paused states do not produce constant edits.
+- [ ] Text-request feedback appears inside the panel and clears after ~8 seconds.
+- [ ] The panel stays pinned and is the only message in the managed channel.
+- [ ] Deleting the panel while playing restores it; deleting while idle restores
+      it within 5 minutes.
+- [ ] The autoplay button and footer agree; the loop button and footer agree.
+- [ ] With nothing playing, the transport buttons are dimmed but autoplay remains
+      usable.
+
+## 10. Autoplay
+
+- [ ] Turn autoplay on, queue one short track, and let the queue drain: up to ten
+      related tracks are added and the log says `autoplay queued related tracks`.
+- [ ] `/stop` during autoplay ends the session instead of starting the radio.
+- [ ] With autoplay off, draining the queue leaves the panel idle.
+- [ ] Autoplay resets to off after a restart (queue is in memory).
+
+## 11. DJ and permissions
+
+- [ ] `/djrole role:@DJ` sets the role and turns DJ mode on.
+- [ ] As a non-DJ: `/pause`, `/resume`, `/skip`, `/stop`, `/back`, `/clear`,
+      `/leave`, `/remove`, `/move`, `/skipto`, `/seek`, `/loop`, `/shuffle`,
+      `/volume`, `/jumpsongs`, `/stay` and all panel controls are blocked.
+- [ ] As a non-DJ, requests stay open: `/play`, `/next`, `/search`, and the
+      `/playlist` commands work.
+- [ ] Administrators bypass the DJ restriction.
+- [ ] `/djmode false` lets everyone control playback but keeps the role;
+      `/djmode true` turns the restriction back on.
+- [ ] `/djmode` with no argument flips the current mode.
+- [ ] `/djmode true` with no DJ role errors and asks for `/djrole`.
+- [ ] `/djrole` with no role clears the role and turns DJ mode off.
+- [ ] If `ALLOWED_ROLES` is configured, members without one of those roles are
+      blocked from interactions; administrators still pass. (Currently empty, so
+      everyone passes.)
+
+## 12. Stay and idle leave
+
+- [ ] `/stay` keeps the bot in its current voice channel and reports where it is
+      staying.
+- [ ] With stay on, empty the voice channel and wait 15 minutes: the bot stays.
+- [ ] With stay off, empty the voice channel and wait 15 minutes: the bot leaves.
+- [ ] Someone else in the voice channel prevents the idle leave.
+- [ ] Restart the bot with stay on: it rejoins the saved channel.
+- [ ] `/stay false` and `/leave` turn stay off.
+- [ ] A new request joins the requester's voice channel.
+
+## 13. Persistence and recovery
+
+- [ ] After a restart: settings survive (`jumpsongs`, DJ role/mode, stay,
+      request channel, panel ids).
+- [ ] Saved playlists survive.
+- [ ] The queue, current track, history, and autoplay do **not** survive.
+- [ ] The panel is restored and still pinned; no duplicate panel.
+- [ ] Both guilds still have all 28 commands; a newly joined guild gets them.
+- [ ] The panel keeps its buttons and jump menu after a restart.
+- [ ] A search picker opened before a restart can still queue its selected video.
+- [ ] Attachments from the previous run are cleaned from the data directory.
+- [ ] `systemctl is-enabled tayama` says `enabled` (starts on boot).
+
+## 14. Errors and edge cases
+
+- [ ] No voice channel: `/join`, `/play`, `/next`, `/stay`, `/playlist play`
+      explain what is missing.
+- [ ] Nothing playing: `/pause`, `/resume`, `/skip`, `/seek`, `/loop`, `/back`
+      error cleanly.
+- [ ] Empty queue: `/remove`, `/move`, `/skipto`, `/shuffle`, `/clear`,
+      `/playlist save` behave sensibly.
+- [ ] `/seek` on a live/non-seekable track fails without breaking the panel.
+- [ ] Private/region-locked YouTube or Spotify links show an error.
+- [ ] Search with no results and search failure are distinguishable.
+- [ ] Oversized/non-audio attachments are rejected.
+- [ ] The cooldown and 500-character limits work in text mode.
+- [ ] A deleted panel comes back; a deleted channel stops being managed.
+- [ ] Repeated long playback does not leave the panel frozen (self-heal may
+      replace the message if Discord throttles it).
+
+## 15. Automated / operations
+
+- [ ] `cargo test` — 59 pass, 1 ignored.
+- [ ] `cargo clippy` shows only the repository's pre-existing lints.
+- [ ] `systemctl is-active tayama` — active; `is-enabled` — enabled.
+- [ ] `journalctl -u tayama` shows `connected as Tayama`, registered commands, no
+      panics or repeated warnings.
+- [ ] Idle RSS ~13 MB and CPU ~0–0.2 %; it returns near that after playback.
+- [ ] The service uses `/opt/tayama`, `/opt/tayama/tayama.env`, and the
+      `tayama` unit; the old `tamaya`/`beatpoc` paths are gone.
+- [ ] `scripts/deploy.sh` completes, restarts the service, and leaves the panel in
+      place.
+
+## Known limits (do not count as failures)
+
+- The queue, current track, history, and autoplay are in memory; only settings,
+  playlists and panel ids persist.
+- The panel may re-post itself (new pinned message) when Discord throttles a
+  long-lived message; that is the self-heal, at most every 30 minutes.
+- `/search` is ephemeral to the person who ran it; the `!` picker is the shared
+  in-channel one.
+- Text `next` means skip; `/next` means queue ahead. `back`, `clear` and `volume`
+  are not text controls.
+- `jumpsongs` typed alone toggles; use `/jumpsongs enabled:true|false` for an
+  explicit value.
+- Host file paths must exist on the Pi, not on your computer.

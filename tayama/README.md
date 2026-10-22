@@ -6,6 +6,8 @@ Lavalink (Java) on the Orange Pi.
 Playback is resolved through the VISIONOS `player` endpoint and re-served by a
 local range proxy, so there is no external service and no ffmpeg.
 
+A manual pass through every command is in [CHECKLIST.md](CHECKLIST.md).
+
 ## What it does
 
 - Connects with `serenity`, joins voice with `songbird` (DAVE-capable).
