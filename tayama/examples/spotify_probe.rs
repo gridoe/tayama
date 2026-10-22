@@ -2,9 +2,12 @@
 //!
 //!   cargo run --example spotify_probe -- "https://open.spotify.com/album/…"
 
-#[path = "../src/search.rs"]
+#[path = "../src/resolve.rs"]
 #[allow(dead_code)] // the probe exercises one entry point of the module
-mod search;
+mod resolve;
+#[path = "../src/ytmusic.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
+mod ytmusic;
 #[path = "../src/spotify.rs"]
 #[allow(dead_code)] // the probe exercises one entry point of the module
 mod spotify;
@@ -29,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
         .iter()
         .map(|track| (track.title.clone(), track.artist.clone()))
         .collect();
-    let matched = search::match_tracks(&pairs, 3).await;
+    let matched = ytmusic::match_tracks(&pairs, 3).await;
     for (index, (pair, hit)) in pairs.iter().zip(matched.iter()).enumerate() {
         match hit {
             Some(hit) => println!("{:2}. {} — {} -> {} ({})", index + 1, pair.0, pair.1, hit.title, hit.video_id),

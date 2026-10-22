@@ -152,7 +152,8 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 | `src/actions.rs` | behaviour shared by commands, text and the panel |
 | `src/resolve.rs` | VISIONOS player resolution |
 | `src/proxy.rs` | ranged re-serving of YouTube streams |
-| `src/search.rs` | anonymous YouTube Music search and playlist lookup |
+| `src/ytmusic.rs` | hand-written YouTube Music (Innertube) search, radio and playlist lookups |
+| `src/search.rs` | the names the rest of the bot uses for those lookups |
 | `src/spotify.rs` | Spotify links resolved through the public embed page |
 | `src/settings.rs` | persisted per-guild settings |
 | `src/playlists.rs` | saved playlists, persisted as `playlists.json` |

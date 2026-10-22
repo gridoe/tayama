@@ -3,9 +3,12 @@
 //!   cargo run --example playlist_probe -- "https://music.youtube.com/playlist?list=OLAK5uy_…"
 //!   cargo run --example playlist_probe -- OLAK5uy_…
 
-#[path = "../src/search.rs"]
+#[path = "../src/resolve.rs"]
 #[allow(dead_code)] // the probe exercises one entry point of the module
-mod search;
+mod resolve;
+#[path = "../src/ytmusic.rs"]
+#[allow(dead_code)] // the probe exercises one entry point of the module
+mod ytmusic;
 
 /// Accept either a bare id or a link containing `list=`.
 fn playlist_id(raw: &str) -> String {
@@ -23,7 +26,7 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "OLAK5uy_kNhM2yaBTOVwrcZJepB1C9P3-n5_Sfy5c".to_owned());
     let id = playlist_id(&raw);
     let started = std::time::Instant::now();
-    let playlist = search::playlist(&id, 50).await?;
+    let playlist = ytmusic::playlist(&id, 50).await?;
     println!(
         "{id}\n  title: {:?}\n  total: {:?}\n  songs: {}\n  took: {:?}",
         playlist.title,

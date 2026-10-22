@@ -6,6 +6,7 @@
 //! local file by then.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use tokio::io::AsyncWriteExt;
@@ -16,6 +17,14 @@ const MAX_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 /// Keep the folder from growing without bound on the Pi's SD card.
 const MAX_DIR_BYTES: u64 = 100 * 1024 * 1024;
+
+/// A large upload over a slow phone connection may take longer than a lookup.
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .expect("cannot build the attachment HTTP client")
+});
 
 fn dir() -> PathBuf {
     let root = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
@@ -45,12 +54,7 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
         .map_err(|err| format!("cannot create the attachment directory: {err}"))?;
     sweep(&dir);
 
-    let client = reqwest13::Client::builder()
-        .use_rustls_tls()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|err| format!("cannot build the HTTP client: {err}"))?;
-    let mut response = client
+    let mut response = CLIENT
         .get(url)
         .send()
         .await

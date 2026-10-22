@@ -83,16 +83,12 @@ fn valid_id(id: &str) -> bool {
 
 /// Fetch the embed page and read the collection out of it.
 pub async fn fetch(kind: Kind, id: &str, limit: usize) -> Result<Collection> {
-    let client = reqwest13::Client::builder()
-        .use_rustls_tls()
-        .gzip(true)
-        .timeout(TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build()
-        .context("cannot build the HTTP client")?;
+    let client = crate::resolve::client()?;
     let url = format!("{EMBED}/{}/{id}", kind.path());
     let response = client
         .get(&url)
+        .timeout(TIMEOUT)
+        .header("User-Agent", USER_AGENT)
         .send()
         .await
         .context("Spotify did not answer")?

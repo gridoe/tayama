@@ -16,6 +16,7 @@ mod settings;
 mod spotify;
 mod stats;
 mod voice;
+mod ytmusic;
 
 use std::env;
 use std::path::Path;
@@ -1894,11 +1895,6 @@ fn commands() -> Vec<CreateCommand> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // rustls refuses to guess when several providers are compiled in; pick ring.
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("no other crypto provider may be installed first");
-
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

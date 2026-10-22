@@ -1,0 +1,463 @@
+//! YouTube Music lookups through its own Innertube API.
+//!
+//! The WEB_REMIX client answers the same three calls the app makes: `search`
+//! for songs, `next` for a video's radio, and `browse` for a playlist or album.
+//! Doing this by hand (instead of through `ytmapi-rs`) keeps one HTTP client and
+//! one TLS stack for the whole process, and removes the homepage fetch that the
+//! library did on every client bootstrap.
+
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+
+use crate::resolve::{USER_AGENT, client};
+
+const BASE: &str = "https://music.youtube.com";
+const CLIENT_NAME: &str = "WEB_REMIX";
+const CLIENT_ID: &str = "67";
+/// Without this, an EU request gets the consent interstitial instead of results.
+const CONSENT_COOKIE: &str = "SOCS=CAI";
+/// The songs-only filter the web client sends with a search.
+const SONGS_PARAMS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+/// A playlist is fetched in one page; an enormous one must not hold a request
+/// open for minutes.
+const PLAYLIST_TIMEOUT: Duration = Duration::from_secs(25);
+
+#[derive(Clone, Debug)]
+pub struct SongHit {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub duration: String,
+}
+
+/// A playlist (or an album's audio playlist, which is the same thing to
+/// YouTube Music) as far as the queue needs it.
+pub struct Playlist {
+    /// The playlist or album name, when YouTube Music exposes one.
+    pub title: Option<String>,
+    /// How many tracks the playlist claims to hold.
+    pub total: Option<usize>,
+    pub songs: Vec<SongHit>,
+}
+
+/// WEB_REMIX wants a version shaped like `1.YYYYMMDD.01.00`, and accepts the
+/// build date as its own; a constant would age out. Computed once.
+fn client_version() -> &'static str {
+    static VERSION: LazyLock<String> = LazyLock::new(|| {
+        let days = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
+            .unwrap_or(0);
+        let (year, month, day) = civil_from_days(days);
+        format!("1.{year:04}{month:02}{day:02}.01.00")
+    });
+    &VERSION
+}
+
+/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a calendar date.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn context() -> Value {
+    json!({
+        "client": {
+            "clientName": CLIENT_NAME,
+            "clientVersion": client_version(),
+            "hl": "en",
+            "gl": "US",
+        },
+    })
+}
+
+/// One Innertube call. If YouTube answers without content but hands out a
+/// visitor id, the call is repeated once with that visitor, the same way the
+/// player handles a refusal.
+async fn call(endpoint: &str, mut body: Value) -> Result<Value> {
+    let first = post(endpoint, &body, None).await?;
+    if has_results(&first) {
+        return Ok(first);
+    }
+    let Some(visitor) = first
+        .pointer("/responseContext/visitorData")
+        .and_then(Value::as_str)
+    else {
+        return Ok(first);
+    };
+    body["context"]["client"]["visitorData"] = json!(visitor);
+    post(endpoint, &body, Some(visitor)).await
+}
+
+fn has_results(response: &Value) -> bool {
+    response.get("contents").is_some() || response.get("continuationContents").is_some()
+}
+
+async fn post(endpoint: &str, body: &Value, visitor: Option<&str>) -> Result<Value> {
+    let client = client()?;
+    let mut request = client
+        .post(format!("{BASE}/youtubei/v1/{endpoint}?prettyPrint=false"))
+        .header("Content-Type", "application/json")
+        .header("Cookie", CONSENT_COOKIE)
+        .header("Origin", BASE)
+        .header("User-Agent", USER_AGENT)
+        .header("X-Youtube-Client-Name", CLIENT_ID)
+        .header("X-Youtube-Client-Version", client_version());
+    if let Some(visitor) = visitor {
+        request = request.header("X-Goog-Visitor-Id", visitor);
+    }
+    let response = request
+        .json(body)
+        .send()
+        .await
+        .context("cannot reach YouTube Music")?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("YouTube Music answered {status}");
+    }
+    response
+        .json()
+        .await
+        .context("YouTube Music returned a non-JSON body")
+}
+
+pub async fn search_songs(query: &str, limit: usize) -> Result<Vec<SongHit>> {
+    let body = json!({
+        "context": context(),
+        "query": query,
+        "params": SONGS_PARAMS,
+    });
+    let response = call("search", body).await.context("search failed")?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(renderers(&response, "musicResponsiveListItemRenderer")
+        .into_iter()
+        .filter_map(song_row)
+        .filter(|hit| seen.insert(hit.video_id.clone()))
+        .take(limit)
+        .collect())
+}
+
+/// Find the YouTube Music song for each `(title, artist)` pair.
+///
+/// Spotify imports are matched one track at a time; the shared client means a
+/// playlist does not build a session for every song.
+pub async fn match_tracks(items: &[(String, String)], concurrency: usize) -> Vec<Option<SongHit>> {
+    let mut results: Vec<Option<SongHit>> = items.iter().map(|_| None).collect();
+    let permits = std::sync::Arc::new(Semaphore::new(concurrency.max(1)));
+    let mut tasks = tokio::task::JoinSet::new();
+
+    for (index, (title, artist)) in items.iter().enumerate() {
+        let query = format!("{} {}", title.trim(), artist.trim())
+            .trim()
+            .to_owned();
+        if query.is_empty() {
+            continue;
+        }
+        let permits = std::sync::Arc::clone(&permits);
+        tasks.spawn(async move {
+            let _permit = permits.acquire_owned().await.ok()?;
+            let songs = search_songs(&query, 1).await.ok()?;
+            songs.into_iter().next().map(|song| (index, song))
+        });
+    }
+
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Some((index, hit))) = joined {
+            results[index] = Some(hit);
+        }
+    }
+    results
+}
+
+/// The YouTube Music "up next" radio for a video: what autoplay continues with
+/// once the queue runs dry.
+pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
+    let body = json!({
+        "context": context(),
+        "enablePersistentPlaylistPanel": true,
+        "isAudioOnly": true,
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        "playlistId": format!("RDAMVM{video_id}"),
+        "videoId": video_id,
+    });
+    let response = call("next", body).await.context("radio lookup failed")?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(renderers(&response, "playlistPanelVideoRenderer")
+        .into_iter()
+        .filter_map(|row| {
+            let id = row.get("videoId")?.as_str()?;
+            (id != video_id && seen.insert(id.to_owned())).then(|| SongHit {
+                video_id: id.to_owned(),
+                title: row
+                    .get("title")
+                    .and_then(runs_text)
+                    .unwrap_or_else(|| id.to_owned()),
+                artist: row
+                    .get("shortBylineText")
+                    .and_then(runs_text)
+                    .unwrap_or_default(),
+                duration: row.get("lengthText").and_then(runs_text).unwrap_or_default(),
+            })
+        })
+        .take(limit)
+        .collect())
+}
+
+/// Fetch the tracks of a playlist or album audio playlist.
+///
+/// YouTube Music browses playlists under a `VL`-prefixed id; without it the
+/// endpoint answers with an error object.
+pub async fn playlist(id: &str, limit: usize) -> Result<Playlist> {
+    let browse_id = if id.starts_with("VL") {
+        id.to_owned()
+    } else {
+        format!("VL{id}")
+    };
+    let body = json!({ "context": context(), "browseId": browse_id });
+    let response = tokio::time::timeout(PLAYLIST_TIMEOUT, call("browse", body))
+        .await
+        .map_err(|_| anyhow::anyhow!("the playlist took too long to answer"))?
+        .context("playlist lookup failed")?;
+
+    let header = renderers(&response, "musicResponsiveHeaderRenderer")
+        .into_iter()
+        .next()
+        .or_else(|| {
+            renderers(&response, "musicDetailHeaderRenderer")
+                .into_iter()
+                .next()
+        });
+    let mut title = header
+        .and_then(|header| header.get("title"))
+        .and_then(runs_text)
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty());
+    let total = header
+        .and_then(|header| header.get("secondSubtitle"))
+        .and_then(runs_text)
+        .and_then(|text| {
+            text.split(" • ")
+                .find(|part| {
+                    let part = part.to_ascii_lowercase();
+                    part.contains("track") || part.contains("song")
+                })
+                .and_then(track_total)
+        });
+
+    let rows = playlist_rows(&response);
+    let mut songs = Vec::new();
+    for row in rows {
+        let Some(song) = song_row(row) else {
+            continue;
+        };
+        if title.is_none()
+            && let Some(album) = flex(row, 2)
+            && !album.trim().is_empty()
+        {
+            title = Some(album.trim().to_owned());
+        }
+        songs.push(song);
+        if songs.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(Playlist {
+        title,
+        total,
+        songs,
+    })
+}
+
+/// The track rows of a browse response: the playlist shelf when there is one,
+/// otherwise every responsive row in the body (album pages vary).
+fn playlist_rows(response: &Value) -> Vec<&Value> {
+    if let Some(shelf) = renderers(response, "musicPlaylistShelfRenderer")
+        .into_iter()
+        .next()
+        && let Some(items) = shelf.get("contents").and_then(Value::as_array)
+    {
+        return items
+            .iter()
+            .filter_map(|item| item.get("musicResponsiveListItemRenderer"))
+            .collect();
+    }
+    renderers(response, "musicResponsiveListItemRenderer")
+}
+
+fn song_row(row: &Value) -> Option<SongHit> {
+    let video_id = row_video_id(row)?;
+    let title = flex(row, 0).filter(|title| !title.trim().is_empty())?;
+    let subtitle = flex(row, 1).unwrap_or_default();
+    let artist = subtitle
+        .split(" • ")
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    Some(SongHit {
+        video_id,
+        title,
+        artist,
+        duration: row_duration(row, &subtitle).unwrap_or_default(),
+    })
+}
+
+fn row_video_id(row: &Value) -> Option<String> {
+    if let Some(id) = row
+        .pointer("/playlistItemData/videoId")
+        .and_then(Value::as_str)
+    {
+        return Some(id.to_owned());
+    }
+    renderers(row, "watchEndpoint")
+        .into_iter()
+        .find_map(|endpoint| endpoint.get("videoId").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// `flexColumns[index].musicResponsiveListItemFlexColumnRenderer.text`, as text.
+fn flex(row: &Value, index: usize) -> Option<String> {
+    row.get("flexColumns")?
+        .as_array()?
+        .get(index)?
+        .get("musicResponsiveListItemFlexColumnRenderer")?
+        .get("text")
+        .and_then(runs_text)
+}
+
+fn row_duration(row: &Value, subtitle: &str) -> Option<String> {
+    if let Some(duration) = row
+        .get("fixedColumns")
+        .and_then(Value::as_array)
+        .and_then(|columns| columns.first())
+        .and_then(|column| column.get("musicResponsiveListItemFixedColumnRenderer"))
+        .and_then(|column| column.get("text"))
+        .and_then(runs_text)
+        .filter(|duration| duration.contains(':'))
+    {
+        return Some(duration);
+    }
+    subtitle
+        .rsplit(" • ")
+        .next()
+        .map(str::trim)
+        .filter(|duration| duration.contains(':'))
+        .map(str::to_owned)
+}
+
+/// Every object stored under `key`, anywhere in the tree.
+fn renderers<'a>(root: &'a Value, key: &str) -> Vec<&'a Value> {
+    fn walk<'a>(value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(found) = map.get(key) {
+                    out.push(found);
+                }
+                for child in map.values() {
+                    walk(child, key, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, key, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, key, &mut out);
+    out
+}
+
+/// The concatenated `text` runs of a renderer's text field.
+fn runs_text(value: &Value) -> Option<String> {
+    let runs = value.get("runs")?.as_array()?;
+    let text: String = runs
+        .iter()
+        .filter_map(|run| run.get("text").and_then(Value::as_str))
+        .collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// `"412 songs"` → `Some(412)`; anything without digits → `None`.
+fn track_total(text: &str) -> Option<usize> {
+    text.chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::civil_from_days;
+
+    /// Trimmed captures of real WEB_REMIX answers, under `tests/fixtures/`.
+    const SEARCH: &str = include_str!("../tests/fixtures/search_songs.json");
+    const ALBUM: &str = include_str!("../tests/fixtures/playlist_album.json");
+    const RADIO: &str = include_str!("../tests/fixtures/radio.json");
+
+    fn parse_search(json: &str) -> Vec<super::SongHit> {
+        let value: serde_json::Value = serde_json::from_str(json).expect("fixture json");
+        super::renderers(&value, "musicResponsiveListItemRenderer")
+            .into_iter()
+            .filter_map(super::song_row)
+            .collect()
+    }
+
+    #[test]
+    fn calendar_conversion_matches_known_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_000), (2024, 10, 4));
+    }
+
+    #[test]
+    fn song_rows_carry_id_title_artist_and_duration() {
+        let hits = parse_search(SEARCH);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].video_id, "voAu0YRWUNE");
+        assert_eq!(hits[0].title, "花になって - Be a flower");
+        assert_eq!(hits[0].artist, "Ryokuoushoku Shakai");
+        assert_eq!(hits[0].duration, "3:20");
+    }
+
+    #[test]
+    fn playlist_rows_come_out_of_the_shelf() {
+        let value: serde_json::Value = serde_json::from_str(ALBUM).expect("fixture json");
+        let rows = super::playlist_rows(&value);
+        assert_eq!(rows.len(), 3);
+        let song = super::song_row(rows[0]).expect("first track");
+        assert_eq!(song.video_id, "l0zaebtU-CA");
+        assert_eq!(song.title, "Taxman (Remastered 2009)");
+        assert_eq!(song.artist, "The Beatles");
+        assert_eq!(song.duration, "2:39");
+    }
+
+    #[test]
+    fn radio_rows_skip_the_seed() {
+        let value: serde_json::Value = serde_json::from_str(RADIO).expect("fixture json");
+        let rows = super::renderers(&value, "playlistPanelVideoRenderer");
+        assert_eq!(rows.len(), 3, "the fixture has the seed and two tracks");
+    }
+
+    #[test]
+    fn track_total_ignores_thousands_separators() {
+        assert_eq!(super::track_total("1,388 tracks"), Some(1388));
+        assert_eq!(super::track_total("no count"), None);
+    }
+}
