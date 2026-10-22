@@ -226,7 +226,7 @@ fn parse_role(value: &String) -> Option<RoleId> {
 /// mode wins otherwise.
 fn enforced(role: Option<RoleId>, mode: Option<bool>) -> Option<RoleId> {
     match (role, mode) {
-        (Some(role), Some(false)) => None,
+        (Some(_), Some(false)) => None,
         (Some(role), _) => Some(role),
         (None, _) => None,
     }

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result};
+use tokio::io::AsyncWriteExt;
 
 /// Discord's own upload limit is 25 MB on most servers; this is a safety net.
 const MAX_BYTES: u64 = 50 * 1024 * 1024;
@@ -35,6 +35,10 @@ pub fn clean_on_start() {
 }
 
 /// Download one attachment and return the local path.
+///
+/// The body is streamed to a `.part` file in small chunks: a large upload must
+/// not sit in memory on the Pi, and a failed transfer must not leave a
+/// half-written file behind for the queue to pick up.
 pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, String> {
     let dir = dir();
     std::fs::create_dir_all(&dir)
@@ -46,7 +50,7 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|err| format!("cannot build the HTTP client: {err}"))?;
-    let response = client
+    let mut response = client
         .get(url)
         .send()
         .await
@@ -63,18 +67,51 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
     {
         return Err("That file is too large to play.".to_owned());
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("could not read the file: {err}"))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("That file is too large to play.".to_owned());
-    }
 
-    let path = dir.join(format!("{id}-{}", safe_name(filename)));
-    tokio::fs::write(&path, &bytes)
+    let name = safe_name(filename);
+    let part = dir.join(format!("{id}-{name}.part"));
+    let path = dir.join(format!("{id}-{name}"));
+    let mut file = tokio::fs::File::create(&part)
         .await
         .map_err(|err| format!("could not save the file: {err}"))?;
+    let mut written = 0_u64;
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(format!("could not read the file: {err}"));
+            }
+        };
+        let Some(chunk) = chunk else { break };
+        written += chunk.len() as u64;
+        if written > MAX_BYTES {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err("That file is too large to play.".to_owned());
+        }
+        if let Err(err) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(format!("could not save the file: {err}"));
+        }
+    }
+    if let Err(err) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(format!("could not save the file: {err}"));
+    }
+    drop(file);
+
+    if written == 0 {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err("That file was empty.".to_owned());
+    }
+    if let Err(err) = tokio::fs::rename(&part, &path).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(format!("could not save the file: {err}"));
+    }
     Ok(path)
 }
 

@@ -7,7 +7,7 @@
 //! A `Proxy` owns its listener: dropping it closes the socket and stops the
 //! accept loop, so a finished track leaves nothing behind.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +21,15 @@ use crate::resolve::{self, USER_AGENT};
 
 const CHUNK: u64 = 1 << 20;
 const MAX_HEAD: usize = 16 * 1024;
+
+/// Shared by every proxy: cloning a `Client` keeps its connection pool, so
+/// consecutive tracks reuse upstream connections instead of re-handshaking.
+static CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("cannot build the proxy client")
+});
 
 pub struct Proxy {
     port: u16,
@@ -53,10 +62,7 @@ impl Proxy {
             video_id,
         });
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .context("cannot build the proxy client")?;
+        let client = CLIENT.clone();
 
         let (shutdown, mut stop) = oneshot::channel();
         let shared = Arc::clone(&state);

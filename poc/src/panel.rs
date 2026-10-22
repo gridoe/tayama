@@ -5,6 +5,7 @@
 //! Rendering is a pure function of queue state, so the panel is continuously
 //! reconciled rather than having to be updated from every call site.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use serenity::all::{
     PermissionOverwrite, PermissionOverwriteType, Permissions, ReactionType,
 };
 use tokio::sync::Mutex as AsyncMutex;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::queue::{self, Current, Queued};
 use crate::{actions, permissions, settings};
@@ -32,13 +33,35 @@ const FILLED: char = '━';
 const EMPTY: char = '─';
 
 /// How often the reconciler looks at every panel.
-const TICK: Duration = Duration::from_secs(2);
-/// Progress is rendered in 5 s steps, so a playing track edits about that often.
-const POSITION_QUANTUM: u64 = 5;
-/// Never edit the same message faster than this from the reconciler.
-const MIN_EDIT_GAP: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_secs(1);
+/// Progress is rendered in 2 s steps: fast enough to feel live, while staying
+/// clear of Discord's per-message edit cooldown.
+const POSITION_QUANTUM: u64 = 2;
+/// Never edit the same message faster than this. The progress itself only
+/// changes every two seconds; the slightly shorter gap lets the tick that lands
+/// on that boundary send, while a slow retry is still measured from completion
+/// so it cannot walk back into the cooldown.
+const MIN_EDIT_GAP: Duration = Duration::from_millis(1500);
 /// Action-driven edits may bypass the reconciler gap, but not this floor.
-const FORCE_GAP: Duration = Duration::from_millis(250);
+const FORCE_GAP: Duration = Duration::from_secs(2);
+/// Discord allows about five edits per five seconds per channel; three leaves
+/// room for a flash or a button press without provoking a 429.
+const EDIT_WINDOW: Duration = Duration::from_secs(5);
+const EDIT_LIMIT: usize = 3;
+/// A hung HTTP call must not freeze the reconciler.
+const EDIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A successful edit slower than this was retried around a 429.
+const SLOW_EDIT: Duration = Duration::from_secs(2);
+/// Repost a panel that keeps being throttled: Discord's per-message edit budget
+/// tightens on a message that has been edited for a long time, and a fresh
+/// message starts with a clean budget.
+const SLOW_EDITS_BEFORE_REPOST: u8 = 5;
+/// Never self-heal more often than this, so a slow network cannot cause a
+/// repost loop.
+const HEAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+/// Ticks between existence checks, so a panel deleted while idle still comes
+/// back without waiting for the next edit.
+const VERIFY_EVERY: u32 = 300;
 const FLASH_TTL: Duration = Duration::from_secs(8);
 
 const QUEUE_SHOWN: usize = 5;
@@ -65,7 +88,35 @@ struct PanelInner {
     message: MessageId,
     last_payload: Option<String>,
     last_edit: Instant,
+    edits: Edits,
+    /// Consecutive edits that took long enough to have been retried around a 429.
+    slow_edits: u8,
+    last_repost: Instant,
     broken: bool,
+}
+
+/// Sliding-window limiter for panel edits.
+#[derive(Default)]
+struct Edits {
+    times: VecDeque<Instant>,
+}
+
+impl Edits {
+    /// Record an edit if the window has room; the ticker retries otherwise.
+    fn allow(&mut self, now: Instant) -> bool {
+        while self
+            .times
+            .front()
+            .is_some_and(|then| now.saturating_duration_since(*then) >= EDIT_WINDOW)
+        {
+            self.times.pop_front();
+        }
+        if self.times.len() >= EDIT_LIMIT {
+            return false;
+        }
+        self.times.push_back(now);
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -119,6 +170,9 @@ fn register(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Arc<Pa
             last_edit: Instant::now()
                 .checked_sub(MIN_EDIT_GAP)
                 .unwrap_or_else(Instant::now),
+            edits: Edits::default(),
+            slow_edits: 0,
+            last_repost: Instant::now(),
             broken: false,
         }),
     });
@@ -163,39 +217,74 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
     if inner.broken {
         return;
     }
-    let elapsed = inner.last_edit.elapsed();
+    let now = Instant::now();
+    let elapsed = now.saturating_duration_since(inner.last_edit);
     if !force && elapsed < MIN_EDIT_GAP {
         return;
     }
-    if force && elapsed < FORCE_GAP {
-        tokio::time::sleep(FORCE_GAP - elapsed).await;
-    }
-    inner.last_edit = Instant::now();
 
     let (embed, components) = render(&view(guild_id).await);
     let payload = payload_key(&embed, &components);
     if inner.last_payload.as_deref() == Some(payload.as_str()) {
         return;
     }
+    if !inner.edits.allow(now) {
+        return;
+    }
+    if force && elapsed < FORCE_GAP {
+        tokio::time::sleep(FORCE_GAP - elapsed).await;
+    }
 
     let builder = EditMessage::new()
         .embed(embed)
         .components(components)
         .allowed_mentions(CreateAllowedMentions::new());
-    match panel
-        .channel
-        .edit_message(&http, inner.message, builder)
-        .await
-    {
-        Ok(_) => inner.last_payload = Some(payload),
-        Err(err) => {
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        EDIT_TIMEOUT,
+        panel.channel.edit_message(&http, inner.message, builder),
+    )
+    .await;
+    // Measure the next gap from when the request finished, not when it began:
+    // a slow retry would otherwise make the next tick fire one second later and
+    // walk straight back into Discord's per-message cooldown.
+    let took = started.elapsed();
+    inner.last_edit = Instant::now();
+    match result {
+        Ok(Ok(_)) => {
+            debug!(%guild_id, ms = took.as_millis(), "panel edited");
+            inner.last_payload = Some(payload);
+            if took > SLOW_EDIT {
+                inner.slow_edits = inner.slow_edits.saturating_add(1);
+            } else {
+                inner.slow_edits = 0;
+            }
+            // A message that has been edited for days gets throttled by
+            // Discord; a fresh message starts with a clean edit budget.
+            if inner.slow_edits >= SLOW_EDITS_BEFORE_REPOST
+                && inner.last_repost.elapsed() >= HEAL_COOLDOWN
+            {
+                inner.slow_edits = 0;
+                inner.broken = true;
+                drop(inner);
+                repost(guild_id).await;
+            }
+        }
+        Ok(Err(err)) => {
+            if inner.broken {
+                return;
+            }
             // The panel may have been deleted: only re-post once we know the
             // message is really gone, so a transient API error cannot duplicate it.
             warn!(%guild_id, error = %err, "panel edit failed");
             if panel.channel.message(&http, inner.message).await.is_err() {
+                inner.broken = true;
                 drop(inner);
                 repost(guild_id).await;
             }
+        }
+        Err(_) => {
+            warn!(%guild_id, "panel edit timed out; retrying on the next tick");
         }
     }
 }
@@ -208,6 +297,22 @@ pub async fn repost(guild_id: GuildId) {
     let Some(http) = http() else { return };
 
     let mut inner = panel.inner.lock().await;
+    // `broken` is the claim: the caller that saw a missing or throttled panel
+    // set it, and every other refresher bails out above.
+    if !inner.broken {
+        return;
+    }
+    // A repost replaces the old message; if it still exists and cannot be
+    // removed, resume editing it and try the repost again after the next
+    // cooldown rather than leaving two panels or a stranded one.
+    let old = inner.message;
+    if panel.channel.delete_message(&http, old).await.is_err()
+        && panel.channel.message(&http, old).await.is_ok()
+    {
+        inner.broken = false;
+        return;
+    }
+
     let (embed, components) = render(&view(guild_id).await);
     let builder = CreateMessage::new()
         .embed(embed)
@@ -219,6 +324,8 @@ pub async fn repost(guild_id: GuildId) {
             inner.message = message.id;
             inner.last_payload = None;
             inner.last_edit = Instant::now();
+            inner.slow_edits = 0;
+            inner.last_repost = Instant::now();
             inner.broken = false;
             if let Err(err) = settings::set_panel(guild_id, panel.channel, message.id).await {
                 error!(%guild_id, %err, "could not persist the re-posted panel id");
@@ -515,7 +622,7 @@ async fn verify(guild_id: GuildId) {
     };
     let Some(http) = http() else { return };
 
-    let inner = panel.inner.lock().await;
+    let mut inner = panel.inner.lock().await;
     match panel.channel.message(&http, inner.message).await {
         Ok(message) => {
             if !message.pinned {
@@ -523,6 +630,10 @@ async fn verify(guild_id: GuildId) {
             }
         }
         Err(_) => {
+            if inner.broken {
+                return;
+            }
+            inner.broken = true;
             drop(inner);
             repost(guild_id).await;
         }
@@ -556,9 +667,16 @@ fn start_ticker() {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticks = 0u32;
         loop {
             interval.tick().await;
+            ticks = ticks.wrapping_add(1);
             let guilds: Vec<GuildId> = PANELS.iter().map(|panel| *panel.key()).collect();
+            if ticks.is_multiple_of(VERIFY_EVERY) {
+                for guild_id in &guilds {
+                    verify(*guild_id).await;
+                }
+            }
             for guild_id in guilds {
                 refresh(guild_id).await;
             }
@@ -572,8 +690,9 @@ async fn view(guild_id: GuildId) -> View {
     // Between a skip and the next stream becoming ready the current track is
     // gone but the queue already knows what comes next: show that immediately.
     let (current, loading) = match snapshot.current {
-        // Metadata without a handle means the stream is still being prepared.
-        Some(current) => (Some(current), !snapshot.active),
+        // A handle exists for the old track until the new one starts, so the
+        // explicit `preparing` flag decides whether the card shows progress.
+        Some(current) => (Some(current), snapshot.preparing || !snapshot.active),
         // Nothing claimed yet (the transition just started): name the next one.
         None => match snapshot.queue.first() {
             Some(next) => (
@@ -913,10 +1032,11 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{
-        ACCENT_IDLE, ACCENT_PAUSED, ACCENT_PLAYING, FILLED, SEGMENTS, View, action_for, bar, render,
+        ACCENT_IDLE, ACCENT_PAUSED, ACCENT_PLAYING, EDIT_LIMIT, EDIT_WINDOW, Edits, FILLED,
+        SEGMENTS, View, action_for, bar, render,
     };
     use crate::queue::{Current, Queued, RequestedBy, Source};
     use serenity::all::{ComponentInteractionDataKind, UserId};
@@ -969,6 +1089,18 @@ mod tests {
 
         let text = bar(Duration::from_secs(120), Duration::from_secs(100));
         assert_eq!(text.chars().filter(|c| *c == FILLED).count(), SEGMENTS);
+    }
+
+    #[test]
+    fn edits_stay_inside_discords_bucket() {
+        let mut edits = Edits::default();
+        let start = Instant::now();
+        for _ in 0..EDIT_LIMIT {
+            assert!(edits.allow(start));
+        }
+        assert!(!edits.allow(start));
+        // The oldest edit leaves the window, so one more slot opens up.
+        assert!(edits.allow(start + EDIT_WINDOW));
     }
 
     #[test]

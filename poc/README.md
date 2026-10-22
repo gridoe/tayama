@@ -28,14 +28,15 @@ local range proxy, so there is no external service and no ffmpeg.
   requests/searches stay open to everyone. With DJ mode off the bot behaves as
   before.
 - Drop an audio file into the managed channel and it queues, using the filename
-  as the title. It is copied into the data directory first, so it still plays
-  when it is queued behind other tracks.
+  as the title. It is streamed to the data directory in chunks, so a large file
+  never sits in memory, and it still plays when queued behind other tracks.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.
   Everything else in that channel is deleted; the panel is edited in place.
 - Panel: previous / play-pause / next, then loop / autoplay / stop, plus a
   queue-jump menu, with the current track, progress bar, album art and `Up Next`.
 - Autoplay continues with the YouTube Music radio for the last track once the
-  queue runs out (`/stop` ends the session instead of starting the radio).
+  queue runs out, adding up to ten related tracks per refill (one radio request;
+  `/stop` ends the session instead of starting the radio).
 - `/teardown` undoes it: the panel goes, the channel stops being managed, and
   `delete_channel:true` removes the channel as well.
 - `/playlist save name:<name>` keeps the current queue under a name;
@@ -61,10 +62,16 @@ One embed, up to three component rows, entirely derived from queue state:
 | idle | system grey `#8E8E93` | none — the footer signs the bot |
 
 The renderer lives in `src/panel.rs`; colours, glyphs, queue length and timings are
-constants at the top of that file. A reconciler ticks every 2 s and edits the panel
-only when the rendered payload changed (and never faster than once a second), so a
-playing track updates its clock about every 5 s while idle costs no API calls.
-Control clicks bypass that gap, so the button flips as soon as the action lands.
+constants at the top of that file. A reconciler ticks every second and edits the
+panel only when the rendered payload changed. The clock advances in 2 s steps, and
+edits are capped at three per five seconds. If Discord starts throttling a message
+that has been edited for a long time, the slow edits are noticed and the panel is
+re-posted once (at most every half hour), which resets the message's edit budget.
+Every five minutes the bot also checks that the panel still exists, so one deleted
+while idle comes back. A track change names the next track immediately and shows
+`Loading` until its stream is ready, so the previous track's progress never
+lingers under the new title. Control clicks bypass the reconciler gap; the card follows
+as soon as the edit budget allows.
 
 `/setup` options: `channel` (adopt an existing text channel) and `name`
 (default `music`). There is no configured voice channel: the bot joins whoever

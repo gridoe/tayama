@@ -7,6 +7,7 @@
 //! The returned URLs are throttled when fetched in a single unranged GET, so
 //! they must be served through `proxy.rs`, which reads them in ranges.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -20,6 +21,15 @@ const BASE: &str = "https://www.youtube.com";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) \
 AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
+/// One client for every player request: `Client` clones share the connection
+/// pool, so a track start does not pay for a fresh TLS handshake.
+static CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("cannot build the HTTP client")
+});
+
 pub struct Resolved {
     pub url: String,
     pub mime: String,
@@ -30,10 +40,7 @@ pub struct Resolved {
 }
 
 pub fn client() -> Result<Client> {
-    Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .context("cannot build the HTTP client")
+    Ok(CLIENT.clone())
 }
 
 /// Resolve a video id to a playable audio stream.

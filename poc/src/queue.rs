@@ -12,7 +12,7 @@ use songbird::input::{File as FileInput, HttpRequest, Input};
 use songbird::tracks::{LoopState, PlayMode, TrackHandle};
 use songbird::{Event, EventContext, EventHandler, Songbird, TrackEvent};
 use tokio::sync::Mutex;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{panel, proxy, resolve};
 
@@ -24,6 +24,12 @@ const HISTORY_LIMIT: usize = 50;
 /// How many queued entries a panel snapshot carries (enough for its 25-option
 /// jump menu, without cloning the whole queue on every refresh).
 const SNAPSHOT_QUEUE: usize = 30;
+/// How many related tracks one autoplay refill adds. The radio lookup is a
+/// single request, so the batch size only changes how long the queue stays
+/// filled, not the cost of the lookup.
+const AUTOPLAY_BATCH: usize = 10;
+/// A stalled audio driver must not freeze the panel reconciler.
+const INFO_TIMEOUT: Duration = Duration::from_millis(500);
 
 type Queues = DashMap<GuildId, Arc<GuildState>>;
 
@@ -169,6 +175,8 @@ pub struct Snapshot {
     pub current: Option<Current>,
     /// A track handle exists, i.e. audio has actually started.
     pub active: bool,
+    /// The next track is named but its stream is still being prepared.
+    pub preparing: bool,
     pub position: Duration,
     pub paused: bool,
     pub looping: bool,
@@ -186,6 +194,11 @@ pub struct GuildState {
     pub history: Mutex<Vec<Queued>>,
     pub current: Mutex<Option<TrackHandle>>,
     pub current_track: Mutex<Option<Current>>,
+    /// A track was popped from the queue and its stream is being prepared.
+    pub preparing: Mutex<bool>,
+    /// Last state songbird reported, so a slow `get_info` does not make the
+    /// panel jump back to zero.
+    pub last_info: Mutex<Option<(Duration, bool, bool)>>,
     pub volume: Mutex<f32>,
     /// Continue with the YouTube Music radio when the queue runs out.
     pub autoplay: Mutex<bool>,
@@ -205,6 +218,8 @@ impl Default for GuildState {
             history: Mutex::new(Vec::new()),
             current: Mutex::new(None),
             current_track: Mutex::new(None),
+            preparing: Mutex::new(false),
+            last_info: Mutex::new(None),
             volume: Mutex::new(1.0),
             autoplay: Mutex::new(false),
             play_token: Mutex::new(0),
@@ -320,11 +335,14 @@ pub async fn reset_current(guild_id: GuildId) {
     let state = state_for(guild_id);
     *state.current.lock().await = None;
     *state.current_track.lock().await = None;
+    *state.preparing.lock().await = false;
+    *state.last_info.lock().await = None;
 }
 
 pub async fn snapshot(guild_id: GuildId) -> Snapshot {
     let state = state_for(guild_id);
     let current = state.current_track.lock().await.clone();
+    let preparing = *state.preparing.lock().await;
     let (queue, queue_len) = {
         let queue = state.queue.lock().await;
         (
@@ -337,20 +355,37 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
     let handle = state.current.lock().await.clone();
     let active = handle.is_some();
     let (position, paused, looping) = match handle {
-        Some(handle) => match handle.get_info().await {
-            Ok(info) => (
-                info.position,
-                matches!(info.playing, PlayMode::Pause),
-                info.loops != LoopState::default(),
-            ),
-            Err(_) => (Duration::ZERO, false, false),
+        Some(handle) => match tokio::time::timeout(INFO_TIMEOUT, handle.get_info()).await {
+            Ok(Ok(info)) => {
+                let values = (
+                    info.position,
+                    matches!(info.playing, PlayMode::Pause),
+                    info.loops != LoopState::default(),
+                );
+                *state.last_info.lock().await = Some(values);
+                values
+            }
+            // The handle can already be gone between the clone and the request;
+            // keep the last position instead of making the bar jump to zero.
+            Ok(Err(err)) => {
+                debug!(%guild_id, error = %err, "could not read the track state");
+                (*state.last_info.lock().await).unwrap_or((Duration::ZERO, false, false))
+            }
+            Err(_) => {
+                warn!(%guild_id, "songbird did not answer get_info in time");
+                (*state.last_info.lock().await).unwrap_or((Duration::ZERO, false, false))
+            }
         },
-        None => (Duration::ZERO, false, false),
+        None => {
+            *state.last_info.lock().await = None;
+            (Duration::ZERO, false, false)
+        }
     };
 
     Snapshot {
         current,
         active,
+        preparing,
         position,
         paused,
         looping,
@@ -443,7 +478,7 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
         .collect();
     seen.push(seed.clone());
 
-    let hits = match crate::search::related(&seed, 8).await {
+    let hits = match crate::search::related(&seed, AUTOPLAY_BATCH).await {
         Ok(hits) => hits,
         Err(err) => {
             warn!(%guild_id, error = %err, "autoplay radio lookup failed");
@@ -521,6 +556,8 @@ pub async fn back(guild_id: GuildId) -> Option<String> {
     if let Some(handle) = current_handle(guild_id).await {
         let _ = handle.stop();
     }
+    // Name the previous track on the panel while its stream is prepared.
+    clear_current_track(guild_id).await;
     state.queue.lock().await.push_front(previous.clone());
     Some(previous.title)
 }
@@ -675,16 +712,26 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             *state.stop_requested.lock().await = false;
             *state.current.lock().await = None;
             *state.current_track.lock().await = None;
+            *state.preparing.lock().await = false;
+            *state.last_info.lock().await = None;
+            *state.proxy.lock().await = None;
             info!(%guild_id, "queue drained");
             return;
         };
 
         let Some(call_lock) = songbird.get(guild_id) else {
             warn!(%guild_id, "no active call; dropping queued track");
+            *state.current.lock().await = None;
+            *state.current_track.lock().await = None;
+            *state.preparing.lock().await = false;
+            *state.last_info.lock().await = None;
+            *state.proxy.lock().await = None;
             return;
         };
 
         // Name the track on the panel while its stream is still being prepared.
+        // The loading card also keeps the previous track's progress off screen.
+        *state.preparing.lock().await = true;
         *state.current_track.lock().await = Some(Current {
             title: track.title.clone(),
             artist: track.artist.clone(),
@@ -696,6 +743,8 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
         match build_input(&track).await {
             Ok(prepared) => {
                 if *state.play_token.lock().await != token {
+                    *state.current_track.lock().await = None;
+                    *state.preparing.lock().await = false;
                     info!(%guild_id, "stop overtook a prepared track; dropping it");
                     return;
                 }
@@ -708,6 +757,8 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     let _ = handle.stop();
                     *state.current.lock().await = None;
                     *state.current_track.lock().await = None;
+                    *state.preparing.lock().await = false;
+                    *state.last_info.lock().await = None;
                     info!(%guild_id, "stop overtook a started track; stopping it");
                     return;
                 }
@@ -748,6 +799,8 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     requester: track.requester,
                     video_id: track.source.video_id().map(str::to_owned),
                 });
+                *state.last_info.lock().await = None;
+                *state.preparing.lock().await = false;
                 // Replacing the slot drops the previous proxy, closing its listener.
                 *state.proxy.lock().await = prepared.proxy;
                 info!(%guild_id, source = ?track.source, title = %prepared.title, "now playing");
@@ -986,6 +1039,20 @@ mod tests {
         }
         assert_eq!(super::all(guild).await.len(), 35);
         assert_eq!(super::snapshot(guild).await.queue.len(), 30);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn reset_clears_the_transition_state() {
+        let guild = GuildId::new(9108);
+        let state = state_for(guild);
+        *state.preparing.lock().await = true;
+        *state.last_info.lock().await = Some((Duration::from_secs(42), true, true));
+
+        super::reset_current(guild).await;
+
+        assert!(!*state.preparing.lock().await);
+        assert!(state.last_info.lock().await.is_none());
         forget(guild);
     }
 }
