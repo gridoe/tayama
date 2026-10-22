@@ -648,17 +648,9 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "djmode" => djmode_command(guild_id, boolean_named(&command, "enabled")).await,
         "leave" => {
             let _ = settings::set_stay_channel(guild_id, None).await;
-            queue::clear(guild_id).await;
-            if let Some(handle) = queue::current_handle(guild_id).await {
-                let _ = handle.stop();
-            }
-            queue::drop_proxy(guild_id).await;
-            queue::reset_current(guild_id).await;
+            let result = actions::leave(&songbird, guild_id).await;
             queue::forget(guild_id);
-            match songbird.remove(guild_id).await {
-                Ok(()) => Ok("Left the voice channel.".to_owned()),
-                Err(err) => Err(format!("could not leave: {err}")),
-            }
+            result.map(|()| "Left the voice channel.".to_owned())
         }
         "play" => {
             let raw = string_named(&command, "source").unwrap_or_default();

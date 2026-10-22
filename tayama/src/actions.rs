@@ -39,6 +39,28 @@ pub async fn join_voice(
     Ok(channel_id)
 }
 
+/// Disconnect, but stop the track and release its stream first so nothing
+/// keeps playing into a dead connection.
+///
+/// `/leave` and the empty-channel check both go through here; they used to
+/// clean up differently, which left autoplay able to refill a departed queue.
+pub async fn leave(songbird: &Arc<Songbird>, guild_id: GuildId) -> Result<(), String> {
+    queue::bump_play_token(guild_id).await;
+    // Do not let autoplay refill the queue on the way out.
+    queue::request_stop(guild_id).await;
+    queue::clear(guild_id).await;
+    if let Some(handle) = queue::current_handle(guild_id).await {
+        let _ = handle.stop();
+    }
+    queue::drop_proxy(guild_id).await;
+    queue::reset_current(guild_id).await;
+
+    songbird
+        .remove(guild_id)
+        .await
+        .map_err(|err| format!("could not leave: {err}"))
+}
+
 /// Everything a request needs once it has been resolved to a source.
 pub struct ResolvedSource {
     pub source: queue::Source,

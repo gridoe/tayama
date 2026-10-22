@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serenity::all::{ChannelId, Context, GuildId};
 use tracing::{info, warn};
 
-use crate::{panel, queue, settings};
+use crate::{actions, panel, settings};
 
 const CHECK: Duration = Duration::from_secs(30);
 const IDLE_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -82,17 +82,7 @@ async fn leave(ctx: &Context, guild_id: GuildId, channel: ChannelId) {
         return;
     };
 
-    queue::bump_play_token(guild_id).await;
-    // Do not let autoplay refill the queue on the way out.
-    queue::request_stop(guild_id).await;
-    queue::clear(guild_id).await;
-    if let Some(handle) = queue::current_handle(guild_id).await {
-        let _ = handle.stop();
-    }
-    queue::drop_proxy(guild_id).await;
-    queue::reset_current(guild_id).await;
-
-    match songbird.remove(guild_id).await {
+    match actions::leave(&songbird, guild_id).await {
         Ok(()) => info!(%guild_id, %channel, "left voice: empty for fifteen minutes"),
         Err(err) => warn!(%guild_id, error = %err, "could not leave the empty voice channel"),
     }
