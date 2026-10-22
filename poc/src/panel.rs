@@ -867,7 +867,7 @@ fn components(view: &View) -> Vec<CreateActionRow> {
         ]),
     ];
 
-    if !idle && view.queue_len > 1 {
+    if !idle && !view.queue.is_empty() {
         let options = view
             .queue
             .iter()
@@ -1205,6 +1205,25 @@ mod tests {
 
         // A queue worth jumping into gets its own menu.
         assert_eq!(rows_json(&view).as_array().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn jump_menu_appears_with_a_single_queued_track() {
+        let mut view = sample(Some(current(None)), false);
+        view.queue = vec![Queued {
+            source: Source::Youtube("next".to_owned()),
+            title: "Next".to_owned(),
+            artist: None,
+            duration: Some(Duration::from_secs(120)),
+            requester: None,
+        }];
+        view.queue_len = 1;
+
+        let rows = rows_json(&view);
+        assert_eq!(rows.as_array().map(Vec::len), Some(3));
+        let menu = &rows[2]["components"][0];
+        assert_eq!(menu["custom_id"], "panel:jump");
+        assert_eq!(menu["options"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]
