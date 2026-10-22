@@ -1076,7 +1076,7 @@ mod tests {
 
     #[tokio::test]
     async fn jump_by_id_survives_a_shifted_queue() {
-        let guild = GuildId::new(9108);
+        let guild = GuildId::new(9109);
         let tracks = vec![queued("a"), queued("b"), queued("c")];
         let stale = tracks[2].id;
         let gone = tracks[0].id;
