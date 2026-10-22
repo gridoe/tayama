@@ -4,6 +4,7 @@
 //! local range proxy.
 
 mod actions;
+mod attachments;
 mod panel;
 mod permissions;
 mod playlists;
@@ -477,16 +478,23 @@ async fn queue_attachments(
         .filter(|attachment| is_audio_attachment(attachment))
     {
         let title = attachment_title(&attachment.filename);
-        match actions::request_attachment(
-            ctx,
-            &songbird,
-            guild_id,
-            by.clone(),
+        let path = match attachments::download(
+            attachment.id.get(),
             &attachment.url,
-            &title,
+            &attachment.filename,
         )
         .await
         {
+            Ok(path) => path,
+            Err(err) => {
+                if added == 0 {
+                    return Err(err);
+                }
+                warn!(%guild_id, %err, "an attachment could not be downloaded");
+                continue;
+            }
+        };
+        match actions::request_file(ctx, &songbird, guild_id, by.clone(), &path, &title).await {
             Ok(text) => {
                 added += 1;
                 last = text;
@@ -1843,6 +1851,9 @@ async fn main() -> anyhow::Result<()> {
     let token = env::var("POC_TOKEN").map_err(|_| anyhow::anyhow!("POC_TOKEN is required"))?;
 
     stats::spawn_stats();
+    // The queue is in memory, so anything left in the attachment folder is an
+    // orphan from the previous run.
+    attachments::clean_on_start();
 
     if let Ok(seconds) = env::var("POC_SECONDS").map(|value| value.parse::<u64>()) {
         let seconds = seconds.map_err(|_| anyhow::anyhow!("POC_SECONDS must be a number"))?;

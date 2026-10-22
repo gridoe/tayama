@@ -28,7 +28,8 @@ local range proxy, so there is no external service and no ffmpeg.
   requests/searches stay open to everyone. With DJ mode off the bot behaves as
   before.
 - Drop an audio file into the managed channel and it queues, using the filename
-  as the title.
+  as the title. It is copied into the data directory first, so it still plays
+  when it is queued behind other tracks.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.
   Everything else in that channel is deleted; the panel is edited in place.
 - Panel: previous / play-pause / next, then loop / autoplay / stop, plus a
@@ -82,7 +83,7 @@ re-posts the panel if it is deleted and stops tracking it if the channel is.
 | `POC_FILE` | if set with `POC_VOICE_ID`, queues this file on ready |
 | `POC_SECONDS` | exit after N seconds (for measurement runs) |
 | `ENABLE_TEXT_REQUESTS` | `true` to enable the message intents, typed requests and the panel |
-| `POC_DATA_DIR` | where `settings.json` and `playlists.json` live (default `/opt/beatpoc/data`) |
+| `POC_DATA_DIR` | where `settings.json`, `playlists.json` and downloaded `attachments/` live (default `/opt/beatpoc/data`) |
 | `ALLOWED_ROLES` | comma-separated role ids allowed to control the bot (empty = everyone) |
 | `RUST_LOG` | `info` by default |
 

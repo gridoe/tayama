@@ -351,13 +351,13 @@ pub async fn play_saved(
     Ok(format!("Added {} tracks · {name}", tracks.len()))
 }
 
-/// Queue a file uploaded to the managed channel, with the filename as its title.
-pub async fn request_attachment(
+/// Queue a file already saved on the host, with the given title.
+pub async fn request_file(
     ctx: &Context,
     songbird: &Arc<Songbird>,
     guild_id: GuildId,
     by: RequestedBy,
-    url: &str,
+    path: &Path,
     title: &str,
 ) -> Result<String, String> {
     ensure_connected(ctx, songbird, guild_id, by.id).await?;
@@ -366,7 +366,7 @@ pub async fn request_attachment(
     queue::enqueue(
         guild_id,
         Queued {
-            source: queue::Source::Url(url.to_owned()),
+            source: queue::Source::File(path.to_string_lossy().into_owned()),
             title: title.to_owned(),
             artist: None,
             duration: None,
