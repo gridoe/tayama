@@ -1235,13 +1235,15 @@ mod tests {
     #[test]
     fn jump_menu_appears_with_a_single_queued_track() {
         let mut view = sample(Some(current(None)), false);
-        view.queue = vec![Queued::new(
+        let track = Queued::new(
             Source::Youtube("next".to_owned()),
             "Next".to_owned(),
             None,
             Some(Duration::from_secs(120)),
             None,
-        )];
+        );
+        let id = track.id;
+        view.queue = vec![track];
         view.queue_len = 1;
 
         let rows = rows_json(&view);
@@ -1249,6 +1251,7 @@ mod tests {
         let menu = &rows[2]["components"][0];
         assert_eq!(menu["custom_id"], "panel:jump");
         assert_eq!(menu["options"].as_array().map(Vec::len), Some(1));
+        assert_eq!(menu["options"][0]["value"], id.to_string());
     }
 
     #[test]
