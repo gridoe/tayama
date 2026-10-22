@@ -888,7 +888,9 @@ fn components(view: &View) -> Vec<CreateActionRow> {
         ]),
     ];
 
-    if !idle && !view.queue.is_empty() {
+    // One queued track is not a choice; the menu only earns its row when there
+    // is somewhere else to jump to.
+    if !idle && view.queue.len() > 1 {
         let options = view
             .queue
             .iter()
@@ -1233,25 +1235,42 @@ mod tests {
     }
 
     #[test]
-    fn jump_menu_appears_with_a_single_queued_track() {
+    fn jump_menu_needs_at_least_two_queued_tracks() {
         let mut view = sample(Some(current(None)), false);
-        let track = Queued::new(
+        let first = Queued::new(
             Source::Youtube("next".to_owned()),
             "Next".to_owned(),
             None,
             Some(Duration::from_secs(120)),
             None,
         );
-        let id = track.id;
-        view.queue = vec![track];
-        view.queue_len = 1;
+        let second = Queued::new(
+            Source::Youtube("later".to_owned()),
+            "Later".to_owned(),
+            None,
+            Some(Duration::from_secs(120)),
+            None,
+        );
+        let ids = (first.id, second.id);
 
+        view.queue = vec![first];
+        view.queue_len = 1;
+        let rows = rows_json(&view);
+        assert_eq!(
+            rows.as_array().map(Vec::len),
+            Some(2),
+            "one queued track leaves no jump menu"
+        );
+
+        view.queue.push(second);
+        view.queue_len = 2;
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
         let menu = &rows[2]["components"][0];
         assert_eq!(menu["custom_id"], "panel:jump");
-        assert_eq!(menu["options"].as_array().map(Vec::len), Some(1));
-        assert_eq!(menu["options"][0]["value"], id.to_string());
+        assert_eq!(menu["options"].as_array().map(Vec::len), Some(2));
+        assert_eq!(menu["options"][0]["value"], ids.0.to_string());
+        assert_eq!(menu["options"][1]["value"], ids.1.to_string());
     }
 
     #[test]

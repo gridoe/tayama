@@ -107,8 +107,8 @@ the result is not what the arrow says.
 - [ ] `/move 1 3` moves the first track to the third position.
 - [ ] `/skipto 3` plays the third track now and keeps the two it skipped.
 - [ ] Invalid positions (`0`, `99`) give a helpful error.
-- [ ] The panel jump menu appears with **one** queued track (one option) and with
-      two or more tracks.
+- [ ] The panel jump menu is hidden with **one** queued track and appears once
+      two or more are queued.
 - [ ] With `/jumpsongs on`, a panel jump drops the tracks in between.
 - [ ] With `/jumpsongs off`, a panel jump keeps them (like `/skipto`).
 - [ ] Typing `jumpsongs` in the channel toggles the same setting.
@@ -200,7 +200,8 @@ panel):
 ## 9. Panel controls and refresh
 
 - [ ] Previous, play/pause, next, loop, autoplay, stop all work.
-- [ ] The jump menu works with one queued track (one option) and with several.
+- [ ] The jump menu is absent with one queued track and works once a second track
+      is queued.
 - [ ] Click the jump menu right after a track change: it plays the track named in
       the menu, not whatever has since moved into that position.
 - [ ] The clock advances about every 2 seconds while playing.
