@@ -165,14 +165,22 @@ async fn serve(mut socket: TcpStream, state: Arc<State>, client: Client) -> Resu
     let mut offset = start;
     while offset <= end {
         let chunk_end = (offset + CHUNK - 1).min(end);
-        let response = fetch_chunk(&client, &state, offset, chunk_end).await?;
+        let mut response = fetch_chunk(&client, &state, offset, chunk_end).await?;
         check_ranged(response.status(), offset, chunk_end)?;
-        let bytes = response.bytes().await.context("upstream stopped mid-range")?;
-        if bytes.is_empty() {
+        // Forward each piece as it arrives: waiting for the whole range would
+        // delay the first audio byte and hold a megabyte in memory per track.
+        let mut received = 0_u64;
+        while let Some(chunk) = response.chunk().await.context("upstream stopped mid-range")? {
+            if chunk.is_empty() {
+                break;
+            }
+            socket.write_all(&chunk).await?;
+            received += chunk.len() as u64;
+        }
+        if received == 0 {
             break;
         }
-        socket.write_all(&bytes).await?;
-        offset += bytes.len() as u64;
+        offset += received;
     }
 
     Ok(())
