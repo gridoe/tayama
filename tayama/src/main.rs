@@ -134,13 +134,13 @@ impl EventHandler for Handler {
                             .to_owned();
                         queue::enqueue(
                             guild_id,
-                            queue::Queued {
-                                source: queue::Source::File(item.to_owned()),
+                            queue::Queued::new(
+                                queue::Source::File(item.to_owned()),
                                 title,
-                                artist: None,
-                                duration: None,
-                                requester: None,
-                            },
+                                None,
+                                None,
+                                None,
+                            ),
                         )
                         .await;
                         continue;
@@ -150,13 +150,13 @@ impl EventHandler for Handler {
                             for track in request.tracks {
                                 queue::enqueue(
                                     guild_id,
-                                    queue::Queued {
-                                        source: track.source,
-                                        title: track.title,
-                                        artist: track.artist,
-                                        duration: track.duration,
-                                        requester: None,
-                                    },
+                                    queue::Queued::new(
+                                        track.source,
+                                        track.title,
+                                        track.artist,
+                                        track.duration,
+                                        None,
+                                    ),
                                 )
                                 .await;
                             }

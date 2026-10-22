@@ -3,6 +3,7 @@
 //! video resolved on the fly and re-served through the range proxy.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -153,11 +154,40 @@ pub struct RequestedBy {
 
 #[derive(Clone, Debug)]
 pub struct Queued {
+    /// Stable for the lifetime of the entry, even as the queue shifts under a
+    /// panel edit that still shows an older order.
+    pub id: u64,
     pub source: Source,
     pub title: String,
     pub artist: Option<String>,
     pub duration: Option<Duration>,
     pub requester: Option<RequestedBy>,
+}
+
+/// Queue ids only need to be unique within the process; they are not persisted.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Queued {
+    pub fn new(
+        source: Source,
+        title: String,
+        artist: Option<String>,
+        duration: Option<Duration>,
+        requester: Option<RequestedBy>,
+    ) -> Self {
+        Self {
+            id: next_id(),
+            source,
+            title,
+            artist,
+            duration,
+            requester,
+        }
+    }
 }
 
 /// What is on air right now, as resolved when the track was started.
@@ -492,13 +522,13 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
             continue;
         }
         seen.push(hit.video_id.clone());
-        state.queue.lock().await.push_back(Queued {
-            source: Source::Youtube(hit.video_id),
-            title: hit.title,
-            artist: (!hit.artist.trim().is_empty()).then_some(hit.artist),
-            duration: parse_clock(&hit.duration),
-            requester: None,
-        });
+        state.queue.lock().await.push_back(Queued::new(
+            Source::Youtube(hit.video_id),
+            hit.title,
+            (!hit.artist.trim().is_empty()).then_some(hit.artist),
+            parse_clock(&hit.duration),
+            None,
+        ));
         added += 1;
     }
     added
@@ -562,29 +592,35 @@ pub async fn back(guild_id: GuildId) -> Option<String> {
     Some(previous.title)
 }
 
-/// Play the entry at `index` next. `skips` decides what happens to the tracks
+/// Play the queued entry `id` next. `skips` decides what happens to the tracks
 /// queued before it: dropped (the classic jump, `/jumpsongs on`) or left behind
 /// the target in order, so the jump loses nothing (`/jumpsongs off`).
-pub async fn jump(guild_id: GuildId, index: usize, skips: bool) -> Result<String, String> {
-    if !skips {
-        let target = skip_to(guild_id, index).await?;
-        return Ok(finish_jump(guild_id, target).await);
-    }
-
+///
+/// The id, not a position, is what the panel sends: edits are throttled, so the
+/// menu the user clicked may name a position the queue has since shifted past.
+pub async fn jump(guild_id: GuildId, id: u64, skips: bool) -> Result<String, String> {
     let state = state_for(guild_id);
     let target = {
         let mut queue = state.queue.lock().await;
-        if index >= queue.len() {
-            return Err("That track is no longer queued.".to_owned());
-        }
-        let mut tail = queue.split_off(index);
-        let Some(target) = tail.pop_front() else {
+        let Some(position) = queue.iter().position(|track| track.id == id) else {
             return Err("That track is no longer queued.".to_owned());
         };
-        // The entries before the target were skipped on purpose.
-        *queue = tail;
-        queue.push_front(target.clone());
-        target
+        if !skips {
+            let Some(target) = queue.remove(position) else {
+                return Err("That track is no longer queued.".to_owned());
+            };
+            queue.push_front(target.clone());
+            target
+        } else {
+            let mut tail = queue.split_off(position);
+            let Some(target) = tail.pop_front() else {
+                return Err("That track is no longer queued.".to_owned());
+            };
+            // The entries before the target were skipped on purpose.
+            *queue = tail;
+            queue.push_front(target.clone());
+            target
+        }
     };
     Ok(finish_jump(guild_id, target).await)
 }
@@ -779,13 +815,13 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
 
                 {
                     let mut history = state.history.lock().await;
-                    history.push(Queued {
-                        source: track.source.clone(),
-                        title: prepared.title.clone(),
-                        artist: prepared.artist.clone(),
-                        duration: prepared.duration,
-                        requester: track.requester.clone(),
-                    });
+                    history.push(Queued::new(
+                        track.source.clone(),
+                        prepared.title.clone(),
+                        prepared.artist.clone(),
+                        prepared.duration,
+                        track.requester.clone(),
+                    ));
                     if history.len() > HISTORY_LIMIT {
                         history.remove(0);
                     }
@@ -847,13 +883,13 @@ mod tests {
     };
 
     fn queued(title: &str) -> Queued {
-        Queued {
-            source: Source::Youtube(format!("id-{title}")),
-            title: title.to_owned(),
-            artist: None,
-            duration: None,
-            requester: None,
-        }
+        Queued::new(
+            Source::Youtube(format!("id-{title}")),
+            title.to_owned(),
+            None,
+            None,
+            None,
+        )
     }
 
     async fn titles(guild_id: GuildId) -> Vec<String> {
@@ -1018,16 +1054,40 @@ mod tests {
     #[tokio::test]
     async fn jump_skips_or_keeps_the_tracks_before_the_target() {
         let guild = GuildId::new(9105);
-        enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
-        let message = super::jump(guild, 2, true).await.unwrap();
+        let tracks = vec![queued("a"), queued("b"), queued("c")];
+        let target = tracks[2].id;
+        enqueue_front(guild, tracks).await;
+        let message = super::jump(guild, target, true).await.unwrap();
         assert_eq!(message, "Jumped to · c");
         assert_eq!(titles(guild).await, ["c"]);
         forget(guild);
 
         let guild = GuildId::new(9106);
-        enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
-        super::jump(guild, 2, false).await.unwrap();
+        let tracks = vec![queued("a"), queued("b"), queued("c")];
+        let target = tracks[2].id;
+        enqueue_front(guild, tracks).await;
+        super::jump(guild, target, false).await.unwrap();
         assert_eq!(titles(guild).await, ["c", "a", "b"]);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn jump_by_id_survives_a_shifted_queue() {
+        let guild = GuildId::new(9108);
+        let tracks = vec![queued("a"), queued("b"), queued("c")];
+        let stale = tracks[2].id;
+        let gone = tracks[0].id;
+        enqueue_front(guild, tracks).await;
+        // The menu was drawn when "c" was third; a removal shifts it to second.
+        remove_at(guild, 0).await.unwrap();
+        assert_eq!(titles(guild).await, ["b", "c"]);
+        let message = super::jump(guild, stale, false).await.unwrap();
+        assert_eq!(message, "Jumped to · c");
+        assert_eq!(titles(guild).await, ["c", "b"]);
+        assert_eq!(
+            super::jump(guild, gone, true).await.unwrap_err(),
+            "That track is no longer queued."
+        );
         forget(guild);
     }
 

@@ -897,7 +897,9 @@ fn components(view: &View) -> Vec<CreateActionRow> {
             .map(|(index, item)| {
                 let mut option = CreateSelectMenuOption::new(
                     truncate(&format!("{}. {}", index + 1, item.title), 90),
-                    index.to_string(),
+                    // The id, not the current position: by the time the click
+                    // arrives the queue may have moved underneath the menu.
+                    item.id.to_string(),
                 );
                 if let Some(duration) = item.duration {
                     option = option.description(queue::format_clock(duration));
@@ -956,7 +958,7 @@ enum Action {
     Loop,
     Autoplay,
     Stop,
-    Jump(usize),
+    Jump(u64),
 }
 
 fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Action> {
@@ -969,7 +971,7 @@ fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Ac
         "panel:stop" => Some(Action::Stop),
         "panel:jump" => match kind {
             ComponentInteractionDataKind::StringSelect { values } => {
-                values.first()?.parse::<usize>().ok().map(Action::Jump)
+                values.first()?.parse::<u64>().ok().map(Action::Jump)
             }
             _ => None,
         },
@@ -1012,9 +1014,9 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
             .to_owned())
         }
         Action::Stop => actions::stop(guild_id).await.map(|_| "Stopped".to_owned()),
-        Action::Jump(index) => {
+        Action::Jump(id) => {
             let skips = settings::jump_skips(guild_id).await;
-            queue::jump(guild_id, index, skips).await
+            queue::jump(guild_id, id, skips).await
         }
     }
 }
@@ -1208,12 +1210,14 @@ mod tests {
     fn up_next_is_capped_and_counted() {
         let mut view = sample(Some(current(None)), false);
         view.queue = (0..8)
-            .map(|index| Queued {
-                source: Source::Youtube("id".to_owned()),
-                title: format!("Track {index}"),
-                artist: None,
-                duration: Some(Duration::from_secs(120)),
-                requester: None,
+            .map(|index| {
+                Queued::new(
+                    Source::Youtube("id".to_owned()),
+                    format!("Track {index}"),
+                    None,
+                    Some(Duration::from_secs(120)),
+                    None,
+                )
             })
             .collect();
         view.queue_len = 8;
@@ -1231,13 +1235,13 @@ mod tests {
     #[test]
     fn jump_menu_appears_with_a_single_queued_track() {
         let mut view = sample(Some(current(None)), false);
-        view.queue = vec![Queued {
-            source: Source::Youtube("next".to_owned()),
-            title: "Next".to_owned(),
-            artist: None,
-            duration: Some(Duration::from_secs(120)),
-            requester: None,
-        }];
+        view.queue = vec![Queued::new(
+            Source::Youtube("next".to_owned()),
+            "Next".to_owned(),
+            None,
+            Some(Duration::from_secs(120)),
+            None,
+        )];
         view.queue_len = 1;
 
         let rows = rows_json(&view);

@@ -272,12 +272,14 @@ async fn queue_request(
     let tracks: Vec<Queued> = request
         .tracks
         .into_iter()
-        .map(|track| Queued {
-            source: track.source,
-            title: track.title,
-            artist: track.artist,
-            duration: track.duration,
-            requester: Some(by.clone()),
+        .map(|track| {
+            Queued::new(
+                track.source,
+                track.title,
+                track.artist,
+                track.duration,
+                Some(by.clone()),
+            )
         })
         .collect();
 
@@ -324,13 +326,13 @@ pub async fn play_saved(
     for track in tracks {
         queue::enqueue(
             guild_id,
-            Queued {
-                source: queue::Source::Youtube(track.video_id.clone()),
-                title: track.title.clone(),
-                artist: track.artist.clone(),
-                duration: track.duration.map(Duration::from_secs),
-                requester: Some(by.clone()),
-            },
+            Queued::new(
+                queue::Source::Youtube(track.video_id.clone()),
+                track.title.clone(),
+                track.artist.clone(),
+                track.duration.map(Duration::from_secs),
+                Some(by.clone()),
+            ),
         )
         .await;
     }
@@ -352,13 +354,13 @@ pub async fn request_file(
 
     queue::enqueue(
         guild_id,
-        Queued {
-            source: queue::Source::File(path.to_string_lossy().into_owned()),
-            title: title.to_owned(),
-            artist: None,
-            duration: None,
-            requester: Some(by),
-        },
+        Queued::new(
+            queue::Source::File(path.to_string_lossy().into_owned()),
+            title.to_owned(),
+            None,
+            None,
+            Some(by),
+        ),
     )
     .await;
     queue::ensure_playing(Arc::clone(songbird), guild_id).await;
@@ -379,13 +381,13 @@ pub async fn request_hit(
     let title = hit.title.clone();
     queue::enqueue(
         guild_id,
-        Queued {
-            source: queue::Source::Youtube(hit.video_id),
-            title: title.clone(),
-            artist: (!hit.artist.trim().is_empty()).then_some(hit.artist),
-            duration: queue::parse_clock(&hit.duration),
-            requester: Some(by),
-        },
+        Queued::new(
+            queue::Source::Youtube(hit.video_id),
+            title.clone(),
+            (!hit.artist.trim().is_empty()).then_some(hit.artist),
+            queue::parse_clock(&hit.duration),
+            Some(by),
+        ),
     )
     .await;
     queue::ensure_playing(Arc::clone(songbird), guild_id).await;
