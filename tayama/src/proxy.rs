@@ -166,10 +166,7 @@ async fn serve(mut socket: TcpStream, state: Arc<State>, client: Client) -> Resu
     while offset <= end {
         let chunk_end = (offset + CHUNK - 1).min(end);
         let response = fetch_chunk(&client, &state, offset, chunk_end).await?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("the stream host answered {status} for bytes {offset}-{chunk_end}");
-        }
+        check_ranged(response.status(), offset, chunk_end)?;
         let bytes = response.bytes().await.context("upstream stopped mid-range")?;
         if bytes.is_empty() {
             break;
@@ -179,6 +176,16 @@ async fn serve(mut socket: TcpStream, state: Arc<State>, client: Client) -> Resu
     }
 
     Ok(())
+}
+
+/// A ranged read must come back as `206`, not merely as a success: a `200`
+/// means the host ignored `Range` and started sending the file from byte zero,
+/// which would splice the whole track into the middle of the stream.
+fn check_ranged(status: reqwest::StatusCode, start: u64, end: u64) -> Result<()> {
+    if status == reqwest::StatusCode::PARTIAL_CONTENT {
+        return Ok(());
+    }
+    bail!("the stream host answered {status} for bytes {start}-{end}; expected 206")
 }
 
 /// One upstream range. A URL that has lapsed (403/410) is re-resolved once and
@@ -264,7 +271,14 @@ fn parse_range(raw: Option<&str>, total: u64) -> (u64, u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
+    use super::{check_ranged, parse_range};
+
+    #[test]
+    fn only_a_partial_response_is_accepted_for_a_range() {
+        assert!(check_ranged(reqwest::StatusCode::PARTIAL_CONTENT, 0, 1023).is_ok());
+        assert!(check_ranged(reqwest::StatusCode::OK, 0, 1023).is_err());
+        assert!(check_ranged(reqwest::StatusCode::FORBIDDEN, 0, 1023).is_err());
+    }
 
     #[test]
     fn open_ended_range_takes_the_rest() {
