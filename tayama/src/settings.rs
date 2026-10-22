@@ -68,7 +68,7 @@ fn is_true(value: &bool) -> bool {
 static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn path() -> PathBuf {
-    let dir = std::env::var("POC_DATA_DIR").unwrap_or_else(|_| "/opt/beatpoc/data".to_owned());
+    let dir = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
     PathBuf::from(dir).join("settings.json")
 }
 

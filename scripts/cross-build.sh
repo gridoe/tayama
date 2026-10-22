@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-build the PoC for the Orange Pi (aarch64) from this x86_64 machine.
+# Cross-build Tayama for the Orange Pi (aarch64) from this x86_64 machine.
 #
 # Two paths:
 #   1. cargo-zigbuild + zig   (preferred: no Docker, no system packages)
@@ -8,11 +8,11 @@
 # Neither needs root. The Pi's glibc is 2.35, so pin that.
 set -euo pipefail
 
-cd "$(dirname "$0")/../poc"
+cd "$(dirname "$0")/../tayama"
 
 TARGET=aarch64-unknown-linux-gnu
 GLIBC=2.35
-BIN="target/${TARGET}/release/beatpoc"
+BIN="target/${TARGET}/release/tayama"
 
 if command -v cargo-zigbuild >/dev/null 2>&1 && command -v zig >/dev/null 2>&1; then
     echo "==> building with cargo-zigbuild (glibc ${GLIBC})"
@@ -29,7 +29,7 @@ fi
 
 if [[ ! -f "$BIN" ]]; then
     echo "error: expected binary at $BIN" >&2
-    find target -name beatpoc -type f 2>/dev/null | head -5 >&2
+    find target -name tayama -type f 2>/dev/null | head -5 >&2
     exit 1
 fi
 

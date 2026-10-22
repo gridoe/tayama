@@ -159,29 +159,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "beatpoc"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "dashmap 6.2.1",
- "fastrand",
- "opus2",
- "reqwest 0.12.28",
- "reqwest 0.13.5",
- "rustls 0.23.46",
- "serde",
- "serde_json",
- "serenity",
- "songbird",
- "symphonia",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ytmapi-rs",
-]
-
-[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3962,6 +3939,29 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "tayama"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "dashmap 6.2.1",
+ "fastrand",
+ "opus2",
+ "reqwest 0.12.28",
+ "reqwest 0.13.5",
+ "rustls 0.23.46",
+ "serde",
+ "serde_json",
+ "serenity",
+ "songbird",
+ "symphonia",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ytmapi-rs",
 ]
 
 [[package]]

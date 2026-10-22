@@ -1,4 +1,4 @@
-# Tayama (beatpoc)
+# Tayama
 
 Native Rust Discord music bot: one small process that replaces a Node.js bot +
 Lavalink (Java) on the Orange Pi.
@@ -84,13 +84,13 @@ re-posts the panel if it is deleted and stops tracking it if the channel is.
 
 | Variable | Meaning |
 |---|---|
-| `POC_TOKEN` | bot token (required) |
-| `POC_GUILD_ID` | guild used by the measurement path (`POC_VOICE_ID`); commands register in every guild regardless |
-| `POC_VOICE_ID` | if set, joins this channel on ready (measurement path) |
-| `POC_FILE` | if set with `POC_VOICE_ID`, queues this file on ready |
-| `POC_SECONDS` | exit after N seconds (for measurement runs) |
+| `TAYAMA_TOKEN` | bot token (required) |
+| `TAYAMA_GUILD_ID` | guild used by the measurement path (`TAYAMA_VOICE_ID`); commands register in every guild regardless |
+| `TAYAMA_VOICE_ID` | if set, joins this channel on ready (measurement path) |
+| `TAYAMA_FILE` | if set with `TAYAMA_VOICE_ID`, queues this file on ready |
+| `TAYAMA_SECONDS` | exit after N seconds (for measurement runs) |
 | `ENABLE_TEXT_REQUESTS` | `true` to enable the message intents, typed requests and the panel |
-| `POC_DATA_DIR` | where `settings.json`, `playlists.json` and downloaded `attachments/` live (default `/opt/beatpoc/data`) |
+| `TAYAMA_DATA_DIR` | where `settings.json`, `playlists.json` and downloaded `attachments/` live (default `/opt/tayama/data`) |
 | `ALLOWED_ROLES` | comma-separated role ids allowed to control the bot (empty = everyone) |
 | `RUST_LOG` | `info` by default |
 
@@ -128,17 +128,17 @@ The bot runs as a systemd service, so it comes back on boot and after a crash:
 First install, on the Pi:
 
 ```bash
-cp scripts/tamaya.service /etc/systemd/system/
+cp scripts/tayama.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now tamaya
-journalctl -u tamaya -f
+systemctl enable --now tayama
+journalctl -u tayama -f
 ```
 
-The unit reads `/opt/beatpoc/poc.env`, runs `/opt/beatpoc/beatpoc`, restarts
+The unit reads `/opt/tayama/tayama.env`, runs `/opt/tayama/tayama`, restarts
 after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
-`run-poc.sh`, which refuses to start while the service is active.
+`run-tayama.sh`, which refuses to start while the service is active.
 
-`scripts/poc.env` holds `POC_TOKEN` and friends and is never committed.
+`scripts/tayama.env` holds `TAYAMA_TOKEN` and friends and is never committed.
 
 ## Layout
 

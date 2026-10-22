@@ -1,5 +1,9 @@
 # Rust voice PoC — results
 
+> Historical results from the proof-of-concept phase. The bot is now **Tayama**;
+> the crate, binary and environment variables were renamed from `beatpoc`/`POC_*`
+> to `tayama`/`TAYAMA_*`. The numbers below are unchanged.
+
 Measurements taken on the Orange Pi 3 LTS (`raspberrypi.local`, 4× Cortex-A53 @1.8 GHz,
 1.9 GB RAM, Ubuntu 22.04, glibc 2.35).
 
@@ -54,7 +58,7 @@ Measured 2026-10-20 ~23:05 EEST, idle (nobody playing).
 | Stream | `audio/webm`, 3 433 755 bytes |
 | Proxy range read | `206 Partial Content`, 65 536 bytes, EBML header `1a45dfa3` |
 
-**On the Pi** (Tamaya, 2026-10-20 21:13 UTC):
+**On the Pi** (Tayama, 2026-10-20 21:13 UTC):
 
 | Metric | Result |
 |---|---|
@@ -78,7 +82,7 @@ Measured 2026-10-20 ~23:05 EEST, idle (nobody playing).
 | RSS over the run | 16 → 17 → 19 → 20 → 21 → 20 MB (plateau ~20–21) |
 | CPU | 1.8–4.6 %, roughly 2.7 % average |
 | Errors / warnings in 11 min | **0** |
-| Exit | clean, `POC_SECONDS` elapsed |
+| Exit | clean, `TAYAMA_SECONDS` elapsed |
 
 ### Memory trend
 

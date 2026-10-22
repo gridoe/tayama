@@ -104,9 +104,9 @@ impl EventHandler for Handler {
 
         // Unattended path used by the measurement runs: join a fixed channel and
         // optionally queue a comma-separated list of sources.
-        if let (Ok(guild), Ok(voice)) = (env::var("POC_GUILD_ID"), env::var("POC_VOICE_ID")) {
+        if let (Ok(guild), Ok(voice)) = (env::var("TAYAMA_GUILD_ID"), env::var("TAYAMA_VOICE_ID")) {
             let (Ok(guild), Ok(voice)) = (guild.parse::<u64>(), voice.parse::<u64>()) else {
-                warn!("POC_GUILD_ID / POC_VOICE_ID are not numeric ids");
+                warn!("TAYAMA_GUILD_ID / TAYAMA_VOICE_ID are not numeric ids");
                 return;
             };
             let Some(songbird) = songbird::get(&ctx).await else {
@@ -122,7 +122,7 @@ impl EventHandler for Handler {
                     return;
                 }
             }
-            if let Ok(value) = env::var("POC_PLAY").or_else(|_| env::var("POC_FILE")) {
+            if let Ok(value) = env::var("TAYAMA_PLAY").or_else(|_| env::var("TAYAMA_FILE")) {
                 for item in value.split(',').map(str::trim).filter(|item| !item.is_empty()) {
                     match actions::resolve_request(item).await {
                         Ok(request) => {
@@ -1874,18 +1874,18 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let token = env::var("POC_TOKEN").map_err(|_| anyhow::anyhow!("POC_TOKEN is required"))?;
+    let token = env::var("TAYAMA_TOKEN").map_err(|_| anyhow::anyhow!("TAYAMA_TOKEN is required"))?;
 
     stats::spawn_stats();
     // The queue is in memory, so anything left in the attachment folder is an
     // orphan from the previous run.
     attachments::clean_on_start();
 
-    if let Ok(seconds) = env::var("POC_SECONDS").map(|value| value.parse::<u64>()) {
-        let seconds = seconds.map_err(|_| anyhow::anyhow!("POC_SECONDS must be a number"))?;
+    if let Ok(seconds) = env::var("TAYAMA_SECONDS").map(|value| value.parse::<u64>()) {
+        let seconds = seconds.map_err(|_| anyhow::anyhow!("TAYAMA_SECONDS must be a number"))?;
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(seconds)).await;
-            info!("POC_SECONDS elapsed; exiting");
+            info!("TAYAMA_SECONDS elapsed; exiting");
             std::process::exit(0);
         });
     }

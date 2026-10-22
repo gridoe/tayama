@@ -1,25 +1,25 @@
 [Unit]
-Description=Tamaya Discord music bot
+Description=Tayama Discord music bot
 Documentation=https://github.com/gridoe/tayama
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/beatpoc
-EnvironmentFile=/opt/beatpoc/poc.env
+WorkingDirectory=/opt/tayama
+EnvironmentFile=/opt/tayama/tayama.env
 Environment=RUST_BACKTRACE=1
-ExecStart=/opt/beatpoc/beatpoc
+ExecStart=/opt/tayama/tayama
 Restart=always
 RestartSec=5
 TimeoutStopSec=10
-SyslogIdentifier=tamaya
+SyslogIdentifier=tayama
 
 # The process only writes its own settings file.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths=/opt/beatpoc/data
+ReadWritePaths=/opt/tayama/data
 
 [Install]
 WantedBy=multi-user.target

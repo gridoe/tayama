@@ -18,7 +18,7 @@ const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_DIR_BYTES: u64 = 100 * 1024 * 1024;
 
 fn dir() -> PathBuf {
-    let root = std::env::var("POC_DATA_DIR").unwrap_or_else(|_| "/opt/beatpoc/data".to_owned());
+    let root = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
     PathBuf::from(root).join("attachments")
 }
 
