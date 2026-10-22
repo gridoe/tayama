@@ -742,7 +742,7 @@ async fn set_dj_role_command(
             settings::set_dj_mode(guild_id, false)
                 .await
                 .map_err(setting_error)?;
-            Ok("DJ role cleared; DJ mode off.".to_owned())
+            Ok("DJ role cleared; DJ mode off · everyone can control playback.".to_owned())
         }
     }
 }
@@ -757,7 +757,7 @@ async fn djmode_command(guild_id: GuildId, enabled: Option<bool>) -> Result<Stri
         settings::set_dj_mode(guild_id, false)
             .await
             .map_err(setting_error)?;
-        return Ok("DJ mode off · everyone the bot allows can control playback.".to_owned());
+        return Ok("DJ mode off · everyone can control playback.".to_owned());
     }
 
     let Some(role) = settings::dj_role(guild_id).await else {
