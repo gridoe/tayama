@@ -6,7 +6,6 @@
 //! one TLS stack for the whole process, and removes the homepage fetch that the
 //! library did on every client bootstrap.
 
-use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -44,18 +43,25 @@ pub struct Playlist {
     pub songs: Vec<SongHit>,
 }
 
+/// Never claim a build older than this. The Pi has no hardware clock, so until
+/// it syncs the date can read 1970.
+const MIN_VERSION_DATE: (i64, u32, u32) = (2026, 10, 1);
+
 /// WEB_REMIX wants a version shaped like `1.YYYYMMDD.01.00`, and accepts the
-/// build date as its own; a constant would age out. Computed once.
-fn client_version() -> &'static str {
-    static VERSION: LazyLock<String> = LazyLock::new(|| {
-        let days = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
-            .unwrap_or(0);
-        let (year, month, day) = civil_from_days(days);
-        format!("1.{year:04}{month:02}{day:02}.01.00")
-    });
-    &VERSION
+/// build date as its own; a constant would age out. Computed per call, so a
+/// lookup made before the clock synced does not pin a stale date for the life
+/// of the process.
+fn client_version() -> String {
+    let days = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    version_for(civil_from_days(days))
+}
+
+fn version_for(date: (i64, u32, u32)) -> String {
+    let (year, month, day) = date.max(MIN_VERSION_DATE);
+    format!("1.{year:04}{month:02}{day:02}.01.00")
 }
 
 /// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a calendar date.
@@ -424,6 +430,13 @@ mod tests {
     fn calendar_conversion_matches_known_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_000), (2024, 10, 4));
+    }
+
+    #[test]
+    fn client_version_follows_the_date_but_never_drops_below_the_floor() {
+        assert_eq!(super::version_for(civil_from_days(0)), "1.20261001.01.00");
+        assert_eq!(super::version_for((2026, 9, 30)), "1.20261001.01.00");
+        assert_eq!(super::version_for((2027, 3, 5)), "1.20270305.01.00");
     }
 
     #[test]
