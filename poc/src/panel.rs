@@ -893,6 +893,14 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
         refresh_now(guild_id).await;
         return;
     }
+    if !permissions::is_dj_member(
+        component.member.as_ref(),
+        settings::dj_role(guild_id).await,
+    ) {
+        flash(guild_id, "Only the DJ can do that.");
+        refresh_now(guild_id).await;
+        return;
+    }
 
     let Some(action) = action_for(&component.data.custom_id, &component.data.kind) else {
         return;

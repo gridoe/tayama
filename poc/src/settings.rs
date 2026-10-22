@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serenity::all::{ChannelId, GuildId, MessageId};
+use serenity::all::{ChannelId, GuildId, MessageId, RoleId};
 use tokio::sync::Mutex;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -30,6 +30,12 @@ pub struct GuildSettings {
     /// historic behaviour, so it is also the default).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub jump_skips: bool,
+    /// Voice channel to rejoin on start. Present means "stay in voice" is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay_channel: Option<String>,
+    /// Role allowed to control playback; absent means everyone the bot allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dj_role: Option<String>,
 }
 
 impl Default for GuildSettings {
@@ -39,6 +45,8 @@ impl Default for GuildSettings {
             panel_channel: None,
             panel_message: None,
             jump_skips: true,
+            stay_channel: None,
+            dj_role: None,
         }
     }
 }
@@ -120,6 +128,64 @@ pub async fn set_jump_skips(guild_id: GuildId, skips: bool) -> Result<()> {
         .entry(guild_id.get().to_string())
         .or_default();
     entry.jump_skips = skips;
+    save(&settings)
+}
+
+/// The voice channel `/stay` keeps the bot in, if stay mode is on.
+pub async fn stay_channel(guild_id: GuildId) -> Option<ChannelId> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .and_then(|guild| parse_channel(guild.stay_channel.as_ref()))
+}
+
+pub async fn set_stay_channel(guild_id: GuildId, channel: Option<ChannelId>) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.stay_channel = channel.map(|id| id.get().to_string());
+    save(&settings)
+}
+
+/// Every guild with stay mode on, for the rejoin on startup.
+pub async fn stay_channels() -> Vec<(GuildId, ChannelId)> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    settings
+        .guilds
+        .iter()
+        .filter_map(|(guild, entry)| {
+            let guild_id = guild.parse::<u64>().ok().map(GuildId::new)?;
+            let channel = parse_channel(entry.stay_channel.as_ref())?;
+            Some((guild_id, channel))
+        })
+        .collect()
+}
+
+pub async fn dj_role(guild_id: GuildId) -> Option<RoleId> {
+    let _guard = LOCK.lock().await;
+    let settings = load();
+    settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .and_then(|guild| guild.dj_role.as_ref())
+        .and_then(|role| role.parse::<u64>().ok())
+        .map(RoleId::new)
+}
+
+pub async fn set_dj_role(guild_id: GuildId, role: Option<RoleId>) -> Result<()> {
+    let _guard = LOCK.lock().await;
+    let mut settings = load();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.dj_role = role.map(|id| id.get().to_string());
     save(&settings)
 }
 
@@ -228,6 +294,8 @@ mod tests {
         assert!(guild.panel_channel.is_none());
         assert!(guild.panel_message.is_none());
         assert!(guild.jump_skips);
+        assert!(guild.stay_channel.is_none());
+        assert!(guild.dj_role.is_none());
     }
 
     #[test]
@@ -249,12 +317,27 @@ mod tests {
     }
 
     #[test]
+    fn voice_settings_round_trip() {
+        let guild = GuildSettings {
+            stay_channel: Some("9".to_owned()),
+            dj_role: Some("8".to_owned()),
+            ..GuildSettings::default()
+        };
+        let json = serde_json::to_string(&guild).expect("serialise");
+        assert!(json.contains(r#""stay_channel":"9""#));
+        assert!(json.contains(r#""dj_role":"8""#));
+        let back: GuildSettings = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back.stay_channel.as_deref(), Some("9"));
+        assert_eq!(back.dj_role.as_deref(), Some("8"));
+    }
+
+    #[test]
     fn panel_ids_round_trip() {
         let guild = GuildSettings {
             request_channel: Some("1".to_owned()),
             panel_channel: Some("2".to_owned()),
             panel_message: Some("3".to_owned()),
-            jump_skips: true,
+            ..GuildSettings::default()
         };
         let json = serde_json::to_string(&guild).expect("serialise");
         let back: GuildSettings = serde_json::from_str(&json).expect("parse");

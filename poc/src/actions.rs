@@ -11,7 +11,7 @@ use tracing::warn;
 
 use crate::playlists::SavedTrack;
 use crate::queue::{self, Queued, RequestedBy};
-use crate::{resolve, search};
+use crate::{resolve, search, spotify};
 
 pub async fn join_voice(
     ctx: &Context,
@@ -67,6 +67,10 @@ pub const MAX_PLAYLIST_TRACKS: usize = 50;
 /// Decide what a `/play` argument means: a playlist, a YouTube link, a direct
 /// audio URL, a file on the host, or a search phrase.
 pub async fn resolve_request(raw: &str) -> Result<ResolvedRequest, String> {
+    if let Some((kind, id)) = spotify::parse_link(raw) {
+        return spotify_request(kind, &id).await;
+    }
+
     if let Some(playlist_id) = queue::playlist_id(raw) {
         match search::playlist(&playlist_id, MAX_PLAYLIST_TRACKS).await {
             Ok(playlist) => {
@@ -99,6 +103,44 @@ pub async fn resolve_request(raw: &str) -> Result<ResolvedRequest, String> {
         total: None,
         truncated: false,
         note: None,
+    })
+}
+
+/// Match a Spotify track, album or playlist on YouTube Music.
+async fn spotify_request(kind: spotify::Kind, id: &str) -> Result<ResolvedRequest, String> {
+    let collection = spotify::fetch(kind, id, MAX_PLAYLIST_TRACKS)
+        .await
+        .map_err(|err| format!("That Spotify link couldn't be read: {err}"))?;
+    let pairs: Vec<(String, String)> = collection
+        .tracks
+        .iter()
+        .map(|track| (track.title.clone(), track.artist.clone()))
+        .collect();
+    let matched = search::match_tracks(&pairs, 3).await;
+
+    let mut tracks = Vec::new();
+    let mut missing = 0usize;
+    for hit in matched {
+        match hit {
+            Some(hit) => tracks.push(song_source(hit)),
+            None => missing += 1,
+        }
+    }
+    if tracks.is_empty() {
+        return Err("Could not find that Spotify link on YouTube Music.".to_owned());
+    }
+
+    let label = if kind == spotify::Kind::Track && tracks.len() == 1 {
+        tracks[0].title.clone()
+    } else {
+        format!("Spotify · {}", collection.name)
+    };
+    Ok(ResolvedRequest {
+        label,
+        tracks,
+        total: None,
+        truncated: false,
+        note: (missing > 0).then(|| format!("{missing} not found")),
     })
 }
 
@@ -309,6 +351,33 @@ pub async fn play_saved(
     Ok(format!("Added {} tracks · {name}", tracks.len()))
 }
 
+/// Queue a file uploaded to the managed channel, with the filename as its title.
+pub async fn request_attachment(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    by: RequestedBy,
+    url: &str,
+    title: &str,
+) -> Result<String, String> {
+    ensure_connected(ctx, songbird, guild_id, by.id).await?;
+    queue::clear_stop(guild_id).await;
+
+    queue::enqueue(
+        guild_id,
+        Queued {
+            source: queue::Source::Url(url.to_owned()),
+            title: title.to_owned(),
+            artist: None,
+            duration: None,
+            requester: Some(by),
+        },
+    )
+    .await;
+    queue::ensure_playing(Arc::clone(songbird), guild_id).await;
+    Ok(format!("Added to queue · {title}"))
+}
+
 /// Queue one of the results of a `/search`, with its metadata already known.
 pub async fn request_hit(
     ctx: &Context,
@@ -431,6 +500,53 @@ pub async fn pause(guild_id: GuildId) -> Result<String, String> {
     }
 }
 
+/// Jump within the current track: `1:30`, `90`, `+15` or `-15`.
+pub async fn seek(guild_id: GuildId, spec: &str) -> Result<String, String> {
+    let snapshot = queue::snapshot(guild_id).await;
+    let Some(current) = snapshot.current else {
+        return Err("Nothing is playing.".to_owned());
+    };
+    let target = seek_target(snapshot.position, current.duration, spec)?;
+    let Some(handle) = queue::current_handle(guild_id).await else {
+        return Err("Nothing is playing.".to_owned());
+    };
+
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        handle.seek(target).result_async(),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Ok(format!("Seeked to · {}", queue::format_clock(target))),
+        Ok(Err(err)) => Err(format!("This track can't be seeked: {err}")),
+        Err(_) => Err("Seeking took too long.".to_owned()),
+    }
+}
+
+fn seek_target(
+    position: Duration,
+    duration: Option<Duration>,
+    spec: &str,
+) -> Result<Duration, String> {
+    let spec = spec.trim();
+    let (relative, clock) = match spec.chars().next() {
+        Some('+') => (Some(1i64), &spec[1..]),
+        Some('-') => (Some(-1i64), &spec[1..]),
+        _ => (None, spec),
+    };
+    let amount = queue::parse_clock(clock)
+        .ok_or_else(|| "Use a time like 1:30, 90, +15 or -15.".to_owned())?;
+    let target = match relative {
+        Some(sign) if sign > 0 => position + amount,
+        Some(_) => position.saturating_sub(amount),
+        None => amount,
+    };
+    Ok(match duration {
+        Some(duration) => target.min(duration.saturating_sub(Duration::from_secs(1))),
+        None => target,
+    })
+}
+
 pub async fn resume(guild_id: GuildId) -> Result<String, String> {
     match queue::current_handle(guild_id).await {
         Some(handle) => handle
@@ -503,3 +619,45 @@ pub async fn clear(guild_id: GuildId) -> Result<String, String> {
     Ok(format!("Cleared {removed} queued tracks."))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::seek_target;
+    use std::time::Duration;
+
+    #[test]
+    fn seek_specs() {
+        let position = Duration::from_secs(30);
+        let duration = Some(Duration::from_secs(200));
+
+        assert_eq!(
+            seek_target(position, duration, "1:30").unwrap(),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            seek_target(position, duration, "90").unwrap(),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            seek_target(position, duration, "+15").unwrap(),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            seek_target(position, duration, "-10").unwrap(),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            seek_target(position, duration, "-99").unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            seek_target(position, duration, "999").unwrap(),
+            Duration::from_secs(199)
+        );
+        assert_eq!(
+            seek_target(position, None, "999").unwrap(),
+            Duration::from_secs(999)
+        );
+        assert!(seek_target(position, duration, "soon").is_err());
+        assert!(seek_target(position, duration, "+").is_err());
+    }
+}

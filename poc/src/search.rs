@@ -4,13 +4,15 @@
 //! bootstraps by reading `ytcfg` out of the app page — so the client must carry
 //! Google's "consent already handled" cookie or the body comes back empty.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use reqwest13::header::{COOKIE, HeaderMap, HeaderValue};
+use tokio::sync::Semaphore;
 use ytmapi_rs::auth::noauth::NoAuthToken;
 use ytmapi_rs::common::{PlaylistID, VideoID, YoutubeID};
-use ytmapi_rs::parse::PlaylistItem;
+use ytmapi_rs::parse::{PlaylistItem, SearchResultSong};
 use ytmapi_rs::{YtMusic, YtMusicBuilder};
 
 const CONSENT_COOKIE: &str = "SOCS=CAI";
@@ -60,16 +62,53 @@ async fn client() -> Result<YtMusic<NoAuthToken>> {
 pub async fn search_songs(query: &str, limit: usize) -> Result<Vec<SongHit>> {
     let client = client().await?;
     let songs = client.search_songs(query).await.context("search failed")?;
-    Ok(songs
-        .into_iter()
-        .take(limit)
-        .map(|song| SongHit {
-            video_id: song.video_id.get_raw().to_owned(),
-            title: song.title,
-            artist: song.artist,
-            duration: song.duration,
-        })
-        .collect())
+    Ok(songs.into_iter().take(limit).map(song_hit).collect())
+}
+
+fn song_hit(song: SearchResultSong) -> SongHit {
+    SongHit {
+        video_id: song.video_id.get_raw().to_owned(),
+        title: song.title,
+        artist: song.artist,
+        duration: song.duration,
+    }
+}
+
+/// Find the YouTube Music song for each `(title, artist)` pair.
+///
+/// Spotify imports are matched one track at a time; a single client is reused so
+/// a playlist does not bootstrap the YouTube Music session fifty times.
+pub async fn match_tracks(items: &[(String, String)], concurrency: usize) -> Vec<Option<SongHit>> {
+    let mut results: Vec<Option<SongHit>> = items.iter().map(|_| None).collect();
+    let Ok(client) = client().await else {
+        return results;
+    };
+    let client = Arc::new(client);
+    let permits = Arc::new(Semaphore::new(concurrency.max(1)));
+    let mut tasks = tokio::task::JoinSet::new();
+
+    for (index, (title, artist)) in items.iter().enumerate() {
+        let query = format!("{} {}", title.trim(), artist.trim())
+            .trim()
+            .to_owned();
+        if query.is_empty() {
+            continue;
+        }
+        let client = Arc::clone(&client);
+        let permits = Arc::clone(&permits);
+        tasks.spawn(async move {
+            let _permit = permits.acquire_owned().await.ok()?;
+            let songs = client.search_songs(&query).await.ok()?;
+            songs.into_iter().next().map(|song| (index, song_hit(song)))
+        });
+    }
+
+    while let Some(joined) = tasks.join_next().await {
+        if let Ok(Some((index, hit))) = joined {
+            results[index] = Some(hit);
+        }
+    }
+    results
 }
 
 /// The YouTube Music "up next" radio for a video: what autoplay continues with
@@ -159,9 +198,7 @@ fn song_from_item(item: PlaylistItem, title: &mut Option<String>) -> Option<Song
             Some(SongHit {
                 video_id: song.video_id.get_raw().to_owned(),
                 title: song.title,
-                artist: join(
-                    song.artists.iter().map(|artist| artist.name.as_str()),
-                ),
+                artist: join(song.artists.iter().map(|artist| artist.name.as_str())),
                 duration: song.duration,
             })
         }
@@ -182,9 +219,7 @@ fn song_from_item(item: PlaylistItem, title: &mut Option<String>) -> Option<Song
             Some(SongHit {
                 video_id: song.video_id.get_raw().to_owned(),
                 title: song.title,
-                artist: join(
-                    song.artists.iter().map(|artist| artist.name.as_str()),
-                ),
+                artist: join(song.artists.iter().map(|artist| artist.name.as_str())),
                 duration: song.duration,
             })
         }

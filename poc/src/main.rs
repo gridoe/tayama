@@ -12,22 +12,24 @@ mod queue;
 mod resolve;
 mod search;
 mod settings;
+mod spotify;
 mod stats;
 mod voice;
 
 use std::env;
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use serenity::all::{
-    ButtonStyle, ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType,
+    Attachment, ButtonStyle, ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType,
     ComponentInteraction, ComponentInteractionDataKind, Context, CreateActionRow,
     CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption, CreateMessage,
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse,
     EditMessage, EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
     MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption, ResolvedValue,
-    UserId,
+    RoleId, UserId,
 };
 use songbird::{SerenityInit, Songbird};
 use tracing::{error, info, warn};
@@ -87,6 +89,17 @@ impl EventHandler for Handler {
         // reconciler that keeps the panel in step with playback.
         panel::restore(&ctx).await;
         voice::spawn(ctx.clone());
+
+        // `/stay` promises to be back after a restart.
+        for (guild_id, channel_id) in settings::stay_channels().await {
+            let Some(songbird) = songbird::get(&ctx).await else {
+                break;
+            };
+            match songbird.join(guild_id, channel_id).await {
+                Ok(_) => info!(%guild_id, %channel_id, "rejoined for stay mode"),
+                Err(err) => warn!(%guild_id, %channel_id, error = %err, "could not rejoin for stay mode"),
+            }
+        }
 
         // Unattended path used by the measurement runs: join a fixed channel and
         // optionally queue a comma-separated list of sources.
@@ -181,9 +194,6 @@ impl EventHandler for Handler {
         let _ = message.delete(&ctx.http).await;
 
         let content = message.content.trim().to_owned();
-        if content.is_empty() {
-            return;
-        }
         if content.chars().count() > 500 {
             feedback(
                 &ctx,
@@ -221,12 +231,30 @@ impl EventHandler for Handler {
                 .unwrap_or_else(|| message.author.name.clone()),
         };
 
+        // A dropped file is a request, whether or not it has a caption.
+        if message.attachments.iter().any(is_audio_attachment) {
+            let result = queue_attachments(&ctx, guild_id, &message, by).await;
+            report(&ctx, guild_id, channel_id, result).await;
+            return;
+        }
+
+        if content.is_empty() {
+            return;
+        }
         if let Some(query) = content.strip_prefix(SEARCH_PREFIX) {
             open_search_from_text(&ctx, guild_id, channel_id, message.author.id, query).await;
             return;
         }
 
-        let result = match control_for(&content) {
+        let control = control_for(&content);
+        if control.as_ref().is_some_and(Control::changes_playback)
+            && !permissions::is_dj(message.member.as_deref(), settings::dj_role(guild_id).await)
+        {
+            feedback(&ctx, guild_id, channel_id, false, "Only the DJ can do that.").await;
+            return;
+        }
+
+        let result = match control {
             Some(Control::Skip) => actions::skip(guild_id).await,
             Some(Control::Stop) => actions::stop(guild_id).await,
             Some(Control::Pause) => actions::pause(guild_id).await,
@@ -238,6 +266,7 @@ impl EventHandler for Handler {
             }),
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
             Some(Control::JumpSongs) => change_jump_mode(guild_id, None).await,
+            Some(Control::Seek(spec)) => actions::seek(guild_id, &spec).await,
             Some(Control::Remove(position)) => actions::remove(guild_id, position).await,
             Some(Control::Move(from, to)) => actions::move_track(guild_id, from, to).await,
             Some(Control::SkipTo(position)) => match songbird::get(&ctx).await {
@@ -252,10 +281,7 @@ impl EventHandler for Handler {
             },
         };
 
-        match result {
-            Ok(text) => feedback(&ctx, guild_id, channel_id, true, text).await,
-            Err(err) => feedback(&ctx, guild_id, channel_id, false, err).await,
-        }
+        report(&ctx, guild_id, channel_id, result).await;
     }
 
     async fn guild_create(&self, ctx: Context, guild: Guild, is_new: Option<bool>) {
@@ -304,9 +330,18 @@ enum Control {
     Loop,
     Shuffle,
     JumpSongs,
+    Seek(String),
     Remove(usize),
     Move(usize, usize),
     SkipTo(usize),
+}
+
+impl Control {
+    /// Read-only controls stay available to everyone; the rest need the DJ role
+    /// when one is configured.
+    fn changes_playback(&self) -> bool {
+        !matches!(self, Self::NowPlaying | Self::Queue)
+    }
 }
 
 /// Control words typed in the managed channel instead of a song request.
@@ -324,6 +359,7 @@ fn control_for(text: &str) -> Option<Control> {
             return Some(Control::Move(from, to));
         }
         "skipto" | "sk" => return position(words.next()).map(Control::SkipTo),
+        "seek" => return words.next().map(|spec| Control::Seek(spec.to_owned())),
         _ => {}
     }
 
@@ -343,6 +379,29 @@ fn control_for(text: &str) -> Option<Control> {
         "jumpsongs" => Some(Control::JumpSongs),
         _ => None,
     }
+}
+
+/// Commands that change playback, as opposed to adding to the queue.
+fn is_control_command(name: &str) -> bool {
+    matches!(
+        name,
+        "skip"
+            | "stop"
+            | "pause"
+            | "resume"
+            | "back"
+            | "clear"
+            | "leave"
+            | "remove"
+            | "move"
+            | "skipto"
+            | "seek"
+            | "loop"
+            | "shuffle"
+            | "volume"
+            | "jumpsongs"
+            | "stay"
+    )
 }
 
 fn position(word: Option<&str>) -> Option<usize> {
@@ -388,6 +447,85 @@ async fn feedback(
     }
 }
 
+async fn report(
+    ctx: &Context,
+    guild_id: GuildId,
+    channel_id: ChannelId,
+    result: Result<String, String>,
+) {
+    match result {
+        Ok(text) => feedback(ctx, guild_id, channel_id, true, text).await,
+        Err(err) => feedback(ctx, guild_id, channel_id, false, err).await,
+    }
+}
+
+/// Queue every audio file attached to a managed-channel message.
+async fn queue_attachments(
+    ctx: &Context,
+    guild_id: GuildId,
+    message: &Message,
+    by: RequestedBy,
+) -> Result<String, String> {
+    let Some(songbird) = songbird::get(ctx).await else {
+        return Err("Voice subsystem is not ready.".to_owned());
+    };
+    let mut added = 0usize;
+    let mut last = String::new();
+    for attachment in message
+        .attachments
+        .iter()
+        .filter(|attachment| is_audio_attachment(attachment))
+    {
+        let title = attachment_title(&attachment.filename);
+        match actions::request_attachment(
+            ctx,
+            &songbird,
+            guild_id,
+            by.clone(),
+            &attachment.url,
+            &title,
+        )
+        .await
+        {
+            Ok(text) => {
+                added += 1;
+                last = text;
+            }
+            Err(err) if added == 0 => return Err(err),
+            Err(err) => warn!(%guild_id, %err, "an attachment could not be queued"),
+        }
+    }
+    match added {
+        0 => Err("That file is not an audio track.".to_owned()),
+        1 => Ok(last),
+        count => Ok(format!("Added {count} tracks · attachments")),
+    }
+}
+
+fn is_audio_attachment(attachment: &Attachment) -> bool {
+    if attachment
+        .content_type
+        .as_deref()
+        .is_some_and(|kind| kind.starts_with("audio/"))
+    {
+        return true;
+    }
+    let name = attachment.filename.to_ascii_lowercase();
+    [
+        ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac", ".webm",
+    ]
+    .iter()
+    .any(|extension| name.ends_with(extension))
+}
+
+fn attachment_title(filename: &str) -> String {
+    Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename)
+        .to_owned()
+}
+
 async fn register_commands(ctx: &Context, guild_id: GuildId) {
     match guild_id.set_commands(&ctx.http, commands()).await {
         Ok(cmds) => info!(%guild_id, count = cmds.len(), "registered guild commands"),
@@ -411,6 +549,13 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         return;
     }
 
+    if is_control_command(&command.data.name)
+        && !permissions::is_dj_member(command.member.as_deref(), settings::dj_role(guild_id).await)
+    {
+        respond(ctx, &command, "⚠️ Only the DJ can do that.").await;
+        return;
+    }
+
     // Search answers with a picker, not a list of links, and needs no voice.
     if command.data.name == "search" {
         search_command(ctx, &command, guild_id).await;
@@ -430,7 +575,18 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "join" => actions::join_voice(ctx, &songbird, guild_id, user_id)
             .await
             .map(|channel| format!("Joined <#{channel}>.")),
+        "stay" => stay_command(ctx, &command, &songbird, guild_id, user_id).await,
+        "djrole" => match role_named(&command, "role") {
+            Some(role) => settings::set_dj_role(guild_id, Some(role))
+                .await
+                .map(|()| format!("DJ role set to <@&{}>.", role.get())),
+            None => settings::set_dj_role(guild_id, None)
+                .await
+                .map(|()| "DJ role cleared; everyone the bot allows can control playback.".to_owned()),
+        }
+        .map_err(|err| format!("could not save that setting: {err}")),
         "leave" => {
+            let _ = settings::set_stay_channel(guild_id, None).await;
             queue::clear(guild_id).await;
             if let Some(handle) = queue::current_handle(guild_id).await {
                 let _ = handle.stop();
@@ -480,6 +636,10 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             }
             None => Err("Usage: /skipto <position>".to_owned()),
         },
+        "seek" => {
+            let spec = string_named(&command, "position").unwrap_or_default();
+            actions::seek(guild_id, &spec).await
+        }
         "pause" => actions::pause(guild_id).await,
         "resume" => actions::resume(guild_id).await,
         "skip" => actions::skip(guild_id).await,
@@ -561,6 +721,42 @@ async fn change_jump_mode(
     } else {
         "Jumps keep the tracks in between.".to_owned()
     })
+}
+
+/// `/stay`: keep the bot in its voice channel, or let it leave again.
+async fn stay_command(
+    ctx: &Context,
+    command: &CommandInteraction,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    user_id: UserId,
+) -> Result<String, String> {
+    let current = settings::stay_channel(guild_id).await;
+    let enabled = boolean_named(command, "enabled").unwrap_or(current.is_none());
+    if !enabled {
+        settings::set_stay_channel(guild_id, None)
+            .await
+            .map_err(|err| format!("could not save that setting: {err}"))?;
+        return Ok("Stay off; leaving again when the channel empties.".to_owned());
+    }
+
+    let channel = match bot_channel(ctx, guild_id) {
+        Some(channel) => channel,
+        None => actions::join_voice(ctx, songbird, guild_id, user_id).await?,
+    };
+    settings::set_stay_channel(guild_id, Some(channel))
+        .await
+        .map_err(|err| format!("could not save that setting: {err}"))?;
+    Ok(format!("Staying in <#{}>.", channel.get()))
+}
+
+fn bot_channel(ctx: &Context, guild_id: GuildId) -> Option<ChannelId> {
+    let bot_id = ctx.cache.current_user().id;
+    let guild = ctx.cache.guild(guild_id)?;
+    guild
+        .voice_states
+        .get(&bot_id)
+        .and_then(|state| state.channel_id)
 }
 
 /// `/playlist …`: saved playlists, kept per guild in `playlists.json`.
@@ -1292,6 +1488,10 @@ fn boolean_named(command: &CommandInteraction, name: &str) -> Option<bool> {
     option_boolean(&command.data.options(), name)
 }
 
+fn role_named(command: &CommandInteraction, name: &str) -> Option<RoleId> {
+    option_role(&command.data.options(), name)
+}
+
 fn channel_named(command: &CommandInteraction, name: &str) -> Option<PartialChannel> {
     option_channel(&command.data.options(), name)
 }
@@ -1323,6 +1523,16 @@ fn option_boolean(options: &[ResolvedOption<'_>], name: &str) -> Option<bool> {
         .find(|option| option.name == name)
         .and_then(|option| match &option.value {
             ResolvedValue::Boolean(value) => Some(*value),
+            _ => None,
+        })
+}
+
+fn option_role(options: &[ResolvedOption<'_>], name: &str) -> Option<RoleId> {
+    options
+        .iter()
+        .find(|option| option.name == name)
+        .and_then(|option| match &option.value {
+            ResolvedValue::Role(role) => Some(role.id),
             _ => None,
         })
 }
@@ -1385,6 +1595,22 @@ fn commands() -> Vec<CreateCommand> {
             )),
         CreateCommand::new("join").description("Join your current voice channel"),
         CreateCommand::new("leave").description("Disconnect and clear the queue"),
+        CreateCommand::new("stay")
+            .description("Keep the bot in voice after everyone leaves")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Boolean,
+                "enabled",
+                "Omit to flip the current setting",
+            )),
+        CreateCommand::new("djrole")
+            .description("Restrict playback controls to a role")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .dm_permission(false)
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Role,
+                "role",
+                "Role allowed to control playback (omit to clear)",
+            )),
         CreateCommand::new("play")
             .description("Play a song, playlist, album, URL, or file path")
             .add_option(
@@ -1522,6 +1748,16 @@ fn commands() -> Vec<CreateCommand> {
                 .required(true)
                 .min_int_value(1),
             ),
+        CreateCommand::new("seek")
+            .description("Jump to a position in the current track")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "position",
+                    "mm:ss, seconds, or +15 / -15",
+                )
+                .required(true),
+            ),
         CreateCommand::new("requestchannel")
             .description("(Legacy) Queue plain messages in a channel, without a panel")
             .add_option(CreateCommandOption::new(
@@ -1641,6 +1877,15 @@ mod tests {
         );
         // `jump songs` is two words, so it is a request.
         assert_eq!(super::control_for("jump songs"), None);
+        assert_eq!(
+            super::control_for("seek 1:30"),
+            Some(super::Control::Seek("1:30".to_owned()))
+        );
+        assert_eq!(
+            super::control_for("seek +15"),
+            Some(super::Control::Seek("+15".to_owned()))
+        );
+        assert_eq!(super::control_for("seek"), None);
         // A song that starts with a control word is still a song.
         assert_eq!(super::control_for("stop this train"), None);
         assert_eq!(super::control_for("skip to my lou"), None);

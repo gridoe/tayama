@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serenity::all::{ChannelId, Context, GuildId};
 use tracing::{info, warn};
 
-use crate::{panel, queue};
+use crate::{panel, queue, settings};
 
 const CHECK: Duration = Duration::from_secs(30);
 const IDLE_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -57,6 +57,11 @@ pub fn spawn(ctx: Context) {
                     continue;
                 };
                 if others > 0 {
+                    alone_since.remove(&guild_id);
+                    continue;
+                }
+                // `/stay` keeps the bot in place even when the channel empties.
+                if settings::stay_channel(guild_id).await.is_some() {
                     alone_since.remove(&guild_id);
                     continue;
                 }

@@ -35,3 +35,28 @@ pub fn allowed_member(member: Option<&Member>) -> bool {
 pub fn allowed_partial(member: Option<&PartialMember>) -> bool {
     member.is_some_and(|member| allowed(member.permissions, &member.roles))
 }
+
+/// Whether the member may use playback controls when a DJ role is configured.
+/// Administrators always pass; no configured role means everyone does.
+pub fn is_dj(member: Option<&PartialMember>, dj_role: Option<RoleId>) -> bool {
+    match dj_role {
+        None => true,
+        Some(role) => member.is_some_and(|member| {
+            member.roles.contains(&role) || is_admin(member.permissions)
+        }),
+    }
+}
+
+/// The same check for a full [`Member`], as slash commands carry one.
+pub fn is_dj_member(member: Option<&Member>, dj_role: Option<RoleId>) -> bool {
+    match dj_role {
+        None => true,
+        Some(role) => {
+            member.is_some_and(|member| member.roles.contains(&role) || is_admin(member.permissions))
+        }
+    }
+}
+
+fn is_admin(permissions: Option<Permissions>) -> bool {
+    permissions.is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR))
+}

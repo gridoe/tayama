@@ -13,12 +13,21 @@ local range proxy, so there is no external service and no ffmpeg.
   YouTube Music search (`/play <words>`), and `/search` opens a picker so a
   result can be queued without copying a link. A playlist or album link queues
   the whole thing (first 50 tracks); `watch?v=…&list=…` starts at the video and
-  continues down the list.
+  continues down the list. Spotify track, album and playlist links are matched
+  on YouTube Music, first 50 tracks, no API key.
 - `/next <song>` puts something ahead of the queue; `/remove`, `/move` and
   `/skipto` edit it. `/skipto 4` plays the fourth queued track now but keeps the
   ones it skips over. The panel's jump menu drops them by default; `/jumpsongs
   off` makes a jump keep them (like `/skipto`). The setting is per guild and
   remembered across restarts.
+- `/seek 1:30` jumps within the current track; `+15` / `-15` move relative to
+  where it is now. `/stay` keeps the bot in voice after the channel empties and
+  rejoins it after a restart (`/leave` turns stay off).
+- `/djrole role:@Role` restricts playback controls to that role (administrators
+  always pass); requests and searches stay open to everyone. Without a DJ role
+  the bot behaves as before.
+- Drop an audio file into the managed channel and it queues, using the filename
+  as the title.
 - `/setup` creates a managed `#music` channel whose only message is a pinned panel.
   Everything else in that channel is deleted; the panel is edited in place.
 - Panel: previous / play-pause / next, then loop / autoplay / stop, plus a
@@ -34,8 +43,9 @@ local range proxy, so there is no external service and no ffmpeg.
 - Requests can also be typed in the channel: a song name queues the best match,
   `!song name` opens a picker with the top ten results, and
   `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` act as controls.
-  `remove 3`, `move 1 3` and `skipto 4` take 1-based queue positions, and
-  `jumpsongs` turns skipping on or off for the panel's jump menu.
+  `remove 3`, `move 1 3` and `skipto 4` take 1-based queue positions,
+  `seek 1:30` jumps within the track, and `jumpsongs` turns skipping on or off
+  for the panel's jump menu.
   Feedback appears briefly inside the panel instead of as extra messages.
 
 ## The panel
@@ -132,6 +142,7 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
 | `src/resolve.rs` | VISIONOS player resolution |
 | `src/proxy.rs` | ranged re-serving of YouTube streams |
 | `src/search.rs` | anonymous YouTube Music search and playlist lookup |
+| `src/spotify.rs` | Spotify links resolved through the public embed page |
 | `src/settings.rs` | persisted per-guild settings |
 | `src/playlists.rs` | saved playlists, persisted as `playlists.json` |
 | `src/permissions.rs` | `ALLOWED_ROLES` gate |
@@ -146,4 +157,7 @@ after 5 s, and is enabled for `multi-user.target`. Measurement runs still use
   the playlist holds when YouTube reports a total.
 - Queue and panel state are in memory; only channel/message/voice ids are persisted
   (autoplay resets to off after a restart).
-- The bot leaves voice after 15 minutes alone; it never joins a channel on its own.
+- The bot leaves voice after 15 minutes alone unless `/stay` is on; it never joins
+  a channel on its own.
+- Spotify matching uses YouTube Music search, so obscure or region-locked tracks
+  can be skipped; private playlists may not resolve at all.
