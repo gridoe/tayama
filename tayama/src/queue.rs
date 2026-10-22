@@ -272,7 +272,10 @@ pub fn forget(guild_id: GuildId) {
 
 /// Close the streaming listener for a finished or abandoned track.
 pub async fn drop_proxy(guild_id: GuildId) {
-    if let Some(state) = QUEUES.get(&guild_id) {
+    // Clone the state out first: holding a DashMap read guard across `.await`
+    // blocks every other shard user on this thread.
+    let state = QUEUES.get(&guild_id).map(|state| Arc::clone(&state));
+    if let Some(state) = state {
         *state.proxy.lock().await = None;
     }
 }
