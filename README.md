@@ -9,7 +9,7 @@
 
 tayama is a Discord music bot written in Rust. It is one process: no Lavalink, no Java, no Node, no ffmpeg and no yt-dlp, and it sends Opus audio straight to Discord without re-encoding it.
 
-It was written to replace a Node.js and Lavalink stack on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
+It was written to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
 
 - Plays links, playlists and albums, Spotify links, direct audio URLs and uploaded audio files, and searches by name.
 - A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks.

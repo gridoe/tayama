@@ -18,8 +18,8 @@ Measured 2026-10-20 ~23:05 EEST, idle (nobody playing).
 
 | Container | RSS | CPU |
 |---|---|---|
-| `old-bot` (Node, discord.js) | 31 MB | 0.01 % |
-| `lavalink` (Java) | 204 MB | 0.12 % |
+| Bot (Node, discord.js) | 31 MB | 0.01 % |
+| Lavalink (Java) | 204 MB | 0.12 % |
 | **total** | **235 MB** | ~0.13 % |
 
 ## The first build
