@@ -76,6 +76,9 @@ const MIN_BUMP_GAP: Duration = Duration::from_secs(5);
 const NOTE_TTL: Duration = Duration::from_secs(10);
 
 const UP_NEXT_SHOWN: usize = 3;
+/// Characters of "title - artist" that fit on one line of the card next to
+/// the length, at the usual desktop and phone widths.
+const UP_NEXT_LINE: usize = 38;
 const QUEUE_MENU: usize = 25;
 const PURGE_LIMIT: usize = 200;
 
@@ -1081,7 +1084,8 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
     }
 
     if !view.queue.is_empty() {
-        embed = embed.field(up_next_name(view.queue_len), up_next(view), false);
+        // No count in the name: "and 6 more" under the list already says it.
+        embed = embed.field("Up Next", up_next(view), false);
     }
 
     // The footer holds one transient answer, so it changes without moving
@@ -1124,27 +1128,21 @@ fn now_playing(view: &View, current: &Current) -> String {
     lines.join("\n")
 }
 
-fn up_next_name(queue_len: usize) -> String {
-    if queue_len > UP_NEXT_SHOWN {
-        format!("Up Next · {queue_len}")
-    } else {
-        "Up Next".to_owned()
-    }
-}
-
-/// One line per track: `Baba Yaga - Light · 2:31`.
+/// One line per track: `Baba Yaga - Light · 2:31`. The title and artist are
+/// cut together so the length never wraps onto a line of its own.
 fn up_next(view: &View) -> String {
     let mut lines = Vec::new();
     for item in view.queue.iter().take(UP_NEXT_SHOWN) {
-        let mut line = truncate(&item.title, 50);
-        if let Some(artist) = item
+        let name = match item
             .artist
             .as_deref()
             .map(str::trim)
             .filter(|artist| !artist.is_empty())
         {
-            line.push_str(&format!(" - {}", truncate(artist, 30)));
-        }
+            Some(artist) => format!("{} - {artist}", item.title.trim()),
+            None => item.title.trim().to_owned(),
+        };
+        let mut line = truncate(&name, UP_NEXT_LINE);
         if let Some(duration) = item.duration {
             line.push_str(&format!(" · {}", queue::format_clock(duration)));
         }
@@ -1598,7 +1596,7 @@ mod tests {
         view.queue_len = 8;
         let embed = embed_json(&view);
         let field = &embed["fields"][0];
-        assert_eq!(field["name"], "Up Next · 8");
+        assert_eq!(field["name"], "Up Next");
         let value = field["value"].as_str().expect("field value");
         // Three tracks, one line each, then the rest.
         assert_eq!(value.lines().count(), 4);
@@ -1610,9 +1608,13 @@ mod tests {
         assert_eq!(rows[0]["components"][0]["placeholder"], "Up Next", "the menu comes first");
         assert_eq!(rows[0]["components"][0]["options"][0]["description"], "Artist · 2:00");
 
-        view.queue.truncate(2);
-        view.queue_len = 2;
-        assert_eq!(embed_json(&view)["fields"][0]["name"], "Up Next", "all of it is shown");
+        // A long title and artist are cut together, keeping the length.
+        view.queue[0].title = "Catch Me Outside 2".to_owned();
+        view.queue[0].artist = Some("Ski Mask the Slump God".to_owned());
+        let value = embed_json(&view)["fields"][0]["value"].as_str().unwrap_or_default().to_owned();
+        let first = value.lines().next().unwrap_or_default();
+        assert!(first.ends_with("… · 2:00"), "{first}");
+        assert!(first.chars().count() <= super::UP_NEXT_LINE + " · 2:00".len());
     }
 
     #[test]
