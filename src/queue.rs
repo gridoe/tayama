@@ -45,31 +45,31 @@ type Queues = DashMap<GuildId, Arc<GuildState>>;
 
 static QUEUES: LazyLock<Queues> = LazyLock::new(DashMap::new);
 
-/// Album art by video id, `None` when the lookup found none. The next track's
-/// cover is fetched while the current one plays, so the card never shows a
-/// placeholder in the wrong shape first.
-static COVERS: LazyLock<DashMap<String, Option<String>>> = LazyLock::new(DashMap::new);
+/// YouTube Music's cover and artist by video id. The next track's are fetched
+/// while the current one plays, so the card never shows a placeholder in the
+/// wrong shape first.
+static INFO: LazyLock<DashMap<String, ytmusic::TrackInfo>> = LazyLock::new(DashMap::new);
 /// Plenty for every queue's next track; the cache is simply dropped past it.
-const COVERS_KEPT: usize = 256;
+const INFO_KEPT: usize = 256;
 
 /// The cover, if it has been looked up already.
 pub fn cached_cover(video_id: &str) -> Option<String> {
-    COVERS.get(video_id).and_then(|cover| cover.clone())
+    INFO.get(video_id).and_then(|info| info.cover.clone())
 }
 
-async fn cover_for(video_id: &str) -> Option<String> {
-    if let Some(cover) = COVERS.get(video_id) {
-        return cover.clone();
+pub async fn info_for(video_id: &str) -> ytmusic::TrackInfo {
+    if let Some(info) = INFO.get(video_id) {
+        return info.clone();
     }
-    let cover = ytmusic::cover(video_id).await.unwrap_or_else(|err| {
-        debug!(%video_id, error = %err, "no cover");
-        None
+    let info = ytmusic::track_info(video_id).await.unwrap_or_else(|err| {
+        debug!(%video_id, error = %err, "no track info");
+        ytmusic::TrackInfo::default()
     });
-    if COVERS.len() >= COVERS_KEPT {
-        COVERS.clear();
+    if INFO.len() >= INFO_KEPT {
+        INFO.clear();
     }
-    COVERS.insert(video_id.to_owned(), cover.clone());
-    cover
+    INFO.insert(video_id.to_owned(), info.clone());
+    info
 }
 
 /// Look up the cover of whatever plays next, in the background.
@@ -80,10 +80,10 @@ async fn prefetch_next_cover(guild_id: GuildId) {
         queue.front().and_then(|track| track.source.video_id().map(str::to_owned))
     };
     if let Some(video_id) = next
-        && !COVERS.contains_key(&video_id)
+        && !INFO.contains_key(&video_id)
     {
         tokio::spawn(async move {
-            cover_for(&video_id).await;
+            info_for(&video_id).await;
         });
     }
 }
@@ -762,7 +762,7 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
             // Usually prefetched; otherwise looked up alongside the stream, so
             // it costs no time. Without it the panel falls back to the video's
             // own thumbnail.
-            let (resolved, cover) = tokio::join!(resolve::resolve(video_id), cover_for(video_id));
+            let (resolved, info) = tokio::join!(resolve::resolve(video_id), info_for(video_id));
             let resolved = resolved.map_err(|err| err.context(format!("resolve {video_id}")))?;
             let stream = proxy::Proxy::start(
                 resolved.url.clone(),
@@ -780,17 +780,24 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
                 "resolved stream"
             );
             let input = Input::Lazy(Box::new(HttpRequest::new(HTTP.clone(), stream.url())));
+            // The queue's title and artist are the ones the music app shows;
+            // the player's are the video's title and its channel ("Light -
+            // Topic"), so they only fill a gap.
             Ok(Prepared {
                 input,
-                title: resolved.title,
-                artist: if resolved.author.is_empty() {
-                    track.artist.clone()
+                title: if track.title.trim().is_empty() {
+                    resolved.title
                 } else {
-                    Some(resolved.author)
+                    track.title.clone()
                 },
+                artist: track
+                    .artist
+                    .clone()
+                    .or(info.artist)
+                    .or_else(|| (!resolved.author.trim().is_empty()).then_some(resolved.author)),
                 duration: resolved.duration.or(track.duration),
                 wide: resolved.wide,
-                cover,
+                cover: info.cover,
                 proxy: Some(stream),
             })
         }

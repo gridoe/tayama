@@ -227,14 +227,19 @@ fn song_source(hit: search::SongHit) -> ResolvedSource {
 async fn resolve_video(video_id: &str) -> Result<ResolvedSource, String> {
     // Resolving now gives the queue a real title instead of an id, and catches
     // videos the player refuses before they reach the queue.
-    let resolved = resolve::resolve(video_id).await.map_err(|err| match resolve::refusal(&err) {
+    // The music app's artist credit is asked for alongside; the player only
+    // knows the uploading channel ("Light - Topic").
+    let (resolved, info) = tokio::join!(resolve::resolve(video_id), queue::info_for(video_id));
+    let resolved = resolved.map_err(|err| match resolve::refusal(&err) {
         Some(reason) => format!("Can't play that track: {reason}."),
         None => failure("play that track", err),
     })?;
     Ok(ResolvedSource {
         source: queue::Source::Youtube(video_id.to_owned()),
         title: resolved.title,
-        artist: (!resolved.author.trim().is_empty()).then_some(resolved.author),
+        artist: info
+            .artist
+            .or_else(|| (!resolved.author.trim().is_empty()).then_some(resolved.author)),
         duration: resolved.duration,
     })
 }

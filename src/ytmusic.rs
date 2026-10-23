@@ -202,29 +202,54 @@ pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
     Ok(radio_hits(&response, video_id, limit))
 }
 
-/// The artwork YouTube Music shows for a track: the square cover for a song,
-/// the 16:9 picture for a music video.
-pub async fn cover(video_id: &str) -> Result<Option<String>> {
+/// How YouTube Music itself presents a track, as opposed to the video page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackInfo {
+    /// The square cover for a song; `None` for a music video, whose picture
+    /// is only the generated still.
+    pub cover: Option<String>,
+    /// The artist as the app credits it ("Light"), where the player names
+    /// the uploading channel ("Light - Topic").
+    pub artist: Option<String>,
+}
+
+pub async fn track_info(video_id: &str) -> Result<TrackInfo> {
     let body = json!({
         "context": context(),
         "isAudioOnly": true,
         "videoId": video_id,
     });
-    let response = call("next", body).await.context("cover lookup failed")?;
-    Ok(cover_in(&response, video_id))
+    let response = call("next", body).await.context("track lookup failed")?;
+    Ok(info_in(&response, video_id))
+}
+
+/// The track's own row in a `next` answer.
+fn info_in(response: &Value, video_id: &str) -> TrackInfo {
+    let Some(row) = renderers(response, "playlistPanelVideoRenderer")
+        .into_iter()
+        .find(|row| row.get("videoId").and_then(Value::as_str) == Some(video_id))
+    else {
+        return TrackInfo::default();
+    };
+    TrackInfo {
+        cover: cover_of(row),
+        artist: row
+            .get("shortBylineText")
+            .and_then(runs_text)
+            .map(|artist| artist.trim().to_owned())
+            .filter(|artist| !artist.is_empty()),
+    }
 }
 
 /// The size the cover is asked for, square.
 const COVER_PX: u32 = 544;
 
-/// The album art of the track's own row in a `next` answer, sized square.
+/// The album art of a row, sized square.
 ///
 /// An `i.ytimg.com` still is not album art but a frame generated from the
 /// upload, so it is left to the caller's fallback, as refryt does.
-fn cover_in(response: &Value, video_id: &str) -> Option<String> {
-    let url = renderers(response, "playlistPanelVideoRenderer")
-        .into_iter()
-        .find(|row| row.get("videoId").and_then(Value::as_str) == Some(video_id))?
+fn cover_of(row: &Value) -> Option<String> {
+    let url = row
         .pointer("/thumbnail/thumbnails")?
         .as_array()?
         .iter()
@@ -547,24 +572,34 @@ mod tests {
     }
 
     #[test]
-    fn cover_is_the_tracks_own_album_art_sized_square() {
+    fn track_info_is_the_rows_album_art_and_credited_artist() {
         let response = serde_json::json!({ "contents": [
-            { "playlistPanelVideoRenderer": { "videoId": "other", "thumbnail": { "thumbnails": [
-                { "url": "https://lh3.googleusercontent.com/other=w900-h900-l90-rj", "width": 900 }
-            ] } } },
-            { "playlistPanelVideoRenderer": { "videoId": "song", "thumbnail": { "thumbnails": [
-                { "url": "https://lh3.googleusercontent.com/a=w60-h60-l90-rj", "width": 60 },
-                { "url": "https://lh3.googleusercontent.com/a=w226-h226-l90-rj", "width": 226 }
-            ] } } },
-            { "playlistPanelVideoRenderer": { "videoId": "video", "thumbnail": { "thumbnails": [
-                { "url": "https://i.ytimg.com/vi/video/hq720.jpg?sqp=x", "width": 853 }
-            ] } } }
+            { "playlistPanelVideoRenderer": { "videoId": "other",
+                "shortBylineText": { "runs": [{ "text": "Someone" }] },
+                "thumbnail": { "thumbnails": [
+                    { "url": "https://lh3.googleusercontent.com/other=w900-h900-l90-rj", "width": 900 }
+                ] } } },
+            { "playlistPanelVideoRenderer": { "videoId": "song",
+                "shortBylineText": { "runs": [{ "text": "Light" }] },
+                "thumbnail": { "thumbnails": [
+                    { "url": "https://lh3.googleusercontent.com/a=w60-h60-l90-rj", "width": 60 },
+                    { "url": "https://lh3.googleusercontent.com/a=w226-h226-l90-rj", "width": 226 }
+                ] } } },
+            { "playlistPanelVideoRenderer": { "videoId": "video",
+                "shortBylineText": { "runs": [{ "text": "Rick Astley" }] },
+                "thumbnail": { "thumbnails": [
+                    { "url": "https://i.ytimg.com/vi/video/hq720.jpg?sqp=x", "width": 853 }
+                ] } } }
         ] });
+        let song = super::info_in(&response, "song");
         assert_eq!(
-            super::cover_in(&response, "song").as_deref(),
+            song.cover.as_deref(),
             Some("https://lh3.googleusercontent.com/a=w544-h544-l90-rj")
         );
-        assert_eq!(super::cover_in(&response, "video"), None, "a still is not album art");
-        assert_eq!(super::cover_in(&response, "missing"), None);
+        assert_eq!(song.artist.as_deref(), Some("Light"));
+        let video = super::info_in(&response, "video");
+        assert_eq!(video.cover, None, "a still is not album art");
+        assert_eq!(video.artist.as_deref(), Some("Rick Astley"));
+        assert_eq!(super::info_in(&response, "missing"), super::TrackInfo::default());
     }
 }
