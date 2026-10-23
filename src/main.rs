@@ -2024,6 +2024,9 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        // Colour only in a terminal: the journal and `docker compose logs`
+        // keep the escape codes as text.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
 
     let token = env::var("TAYAMA_TOKEN").map_err(|_| anyhow::anyhow!("TAYAMA_TOKEN is required"))?;
