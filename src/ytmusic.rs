@@ -214,9 +214,15 @@ pub async fn cover(video_id: &str) -> Result<Option<String>> {
     Ok(cover_in(&response, video_id))
 }
 
-/// The largest thumbnail of the track's own row in a `next` answer.
+/// The size the cover is asked for, square.
+const COVER_PX: u32 = 544;
+
+/// The album art of the track's own row in a `next` answer, sized square.
+///
+/// An `i.ytimg.com` still is not album art but a frame generated from the
+/// upload, so it is left to the caller's fallback, as refryt does.
 fn cover_in(response: &Value, video_id: &str) -> Option<String> {
-    renderers(response, "playlistPanelVideoRenderer")
+    let url = renderers(response, "playlistPanelVideoRenderer")
         .into_iter()
         .find(|row| row.get("videoId").and_then(Value::as_str) == Some(video_id))?
         .pointer("/thumbnail/thumbnails")?
@@ -227,8 +233,31 @@ fn cover_in(response: &Value, video_id: &str) -> Option<String> {
             let width = thumbnail.get("width").and_then(Value::as_u64).unwrap_or(0);
             Some((width, url))
         })
-        .max_by_key(|(width, _)| *width)
-        .map(|(_, url)| url.to_owned())
+        .max_by_key(|(width, _)| *width)?
+        .1;
+    (!url.contains("i.ytimg.com")).then(|| sized_url(url, COVER_PX))
+}
+
+/// Rewrite the `w`/`h` parts of an art URL's size suffix (`=w60-h60-l90-rj`),
+/// so the image comes back at the size it is drawn.
+fn sized_url(url: &str, px: u32) -> String {
+    let Some(eq) = url.rfind('=') else {
+        return url.to_owned();
+    };
+    let (base, params) = url.split_at(eq);
+    let rewritten: Vec<String> = params[1..]
+        .split('-')
+        .map(|part| {
+            let (prefix, rest) = part.split_at(1.min(part.len()));
+            let digits = !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+            match prefix {
+                "w" if digits => format!("w{px}"),
+                "h" if digits => format!("h{px}"),
+                _ => part.to_owned(),
+            }
+        })
+        .collect();
+    format!("{base}={}", rewritten.join("-"))
 }
 
 /// The radio's tracks, without the seed itself and without repeats.
@@ -518,21 +547,24 @@ mod tests {
     }
 
     #[test]
-    fn cover_is_the_largest_thumbnail_of_the_tracks_own_row() {
+    fn cover_is_the_tracks_own_album_art_sized_square() {
         let response = serde_json::json!({ "contents": [
             { "playlistPanelVideoRenderer": { "videoId": "other", "thumbnail": { "thumbnails": [
-                { "url": "https://example.com/other", "width": 900 }
+                { "url": "https://lh3.googleusercontent.com/other=w900-h900-l90-rj", "width": 900 }
             ] } } },
-            { "playlistPanelVideoRenderer": { "videoId": "seed", "thumbnail": { "thumbnails": [
-                { "url": "https://example.com/small", "width": 60 },
-                { "url": "https://example.com/large", "width": 544 },
-                { "url": "https://example.com/medium", "width": 226 }
+            { "playlistPanelVideoRenderer": { "videoId": "song", "thumbnail": { "thumbnails": [
+                { "url": "https://lh3.googleusercontent.com/a=w60-h60-l90-rj", "width": 60 },
+                { "url": "https://lh3.googleusercontent.com/a=w226-h226-l90-rj", "width": 226 }
+            ] } } },
+            { "playlistPanelVideoRenderer": { "videoId": "video", "thumbnail": { "thumbnails": [
+                { "url": "https://i.ytimg.com/vi/video/hq720.jpg?sqp=x", "width": 853 }
             ] } } }
         ] });
         assert_eq!(
-            super::cover_in(&response, "seed").as_deref(),
-            Some("https://example.com/large")
+            super::cover_in(&response, "song").as_deref(),
+            Some("https://lh3.googleusercontent.com/a=w544-h544-l90-rj")
         );
+        assert_eq!(super::cover_in(&response, "video"), None, "a still is not album art");
         assert_eq!(super::cover_in(&response, "missing"), None);
     }
 }
