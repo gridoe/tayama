@@ -55,6 +55,15 @@ const EDIT_WINDOW: Duration = Duration::from_secs(5);
 const EDIT_LIMIT: usize = 3;
 /// A hung HTTP call must not freeze the reconciler.
 const EDIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A clock edit that Discord holds back with a 429 is dropped rather than
+/// retried, so a track change never queues behind it. An unthrottled edit
+/// takes about 300 ms.
+const CLOCK_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Each dropped clock edit doubles the clock's gap up to this, and each edit
+/// that goes straight through shortens it again. Once a message has been
+/// edited for a while, Discord allows it about one edit every six seconds.
+const MAX_CLOCK_GAP: Duration = Duration::from_secs(15);
+const CLOCK_RECOVERY: Duration = Duration::from_millis(500);
 /// A successful edit slower than this was retried around a 429.
 const SLOW_EDIT: Duration = Duration::from_secs(2);
 /// Repost a panel that keeps being throttled: Discord's per-message edit budget
@@ -112,6 +121,8 @@ struct PanelInner {
     last_components: Option<String>,
     last_edit: Instant,
     edits: Edits,
+    /// How long the clock waits between edits; it grows while Discord throttles.
+    clock_gap: Duration,
     /// Consecutive edits that took long enough to have been retried around a 429.
     slow_edits: u8,
     last_repost: Instant,
@@ -206,6 +217,7 @@ fn new_panel(kind: Kind, channel: ChannelId, message: MessageId) -> Arc<Panel> {
                 .checked_sub(MIN_EDIT_GAP)
                 .unwrap_or_else(Instant::now),
             edits: Edits::default(),
+            clock_gap: MIN_EDIT_GAP,
             slow_edits: 0,
             last_repost: Instant::now(),
             broken: false,
@@ -294,7 +306,7 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
         return;
     }
     let elapsed = Instant::now().saturating_duration_since(inner.last_edit);
-    if !force && elapsed < MIN_EDIT_GAP {
+    if !force && elapsed < inner.clock_gap {
         return;
     }
     // An action (a track change, a button) waits for the floor and for a free
@@ -335,7 +347,7 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
     }
     let started = Instant::now();
     let result = tokio::time::timeout(
-        EDIT_TIMEOUT,
+        if force { EDIT_TIMEOUT } else { CLOCK_TIMEOUT },
         panel.channel.edit_message(&http, inner.message, builder),
     )
     .await;
@@ -357,6 +369,10 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
                 inner.slow_edits = inner.slow_edits.saturating_add(1);
             } else {
                 inner.slow_edits = 0;
+                inner.clock_gap = inner
+                    .clock_gap
+                    .saturating_sub(CLOCK_RECOVERY)
+                    .max(MIN_EDIT_GAP);
             }
             // A message that has been edited for days gets throttled by
             // Discord; a fresh message starts with a clean edit budget.
@@ -381,6 +397,11 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
                 drop(inner);
                 repost_panel(guild_id, panel).await;
             }
+        }
+        Err(_) if !force => {
+            inner.slow_edits = inner.slow_edits.saturating_add(1);
+            inner.clock_gap = (inner.clock_gap * 2).min(MAX_CLOCK_GAP);
+            debug!(%guild_id, gap_ms = inner.clock_gap.as_millis(), "clock edit throttled");
         }
         Err(_) => {
             warn!(%guild_id, "panel edit timed out; retrying on the next tick");
