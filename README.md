@@ -119,6 +119,7 @@ The full list, with every option, the channel commands and what DJ mode limits, 
 | `/jumpsongs` | Whether a jump from the panel drops the tracks in between (on by default). |
 | `/playlist save`, `add`, `play`, `show`, `list`, `delete` | Saved playlists, per server, up to 200 tracks each. |
 | `/join`, `/leave`, `/stay` | Voice. `/stay` keeps the bot in its channel after everyone leaves, and across restarts. |
+| `/commands` | Sends you the full command list, [docs/COMMANDS.md](docs/COMMANDS.md), in a direct message. |
 | `/djrole`, `/djmode` | Limit playback controls to a role. Requests and searches stay open to everyone. |
 | `/setup`, `/teardown`, `/requestchannel` | The panel channel, or the older plain request channel without a panel. Manage Server only. |
 

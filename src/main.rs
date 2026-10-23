@@ -5,6 +5,7 @@
 
 mod actions;
 mod attachments;
+mod help;
 mod icons;
 mod panel;
 mod permissions;
@@ -700,6 +701,10 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     // Search answers with a picker, not a list of links, and needs no voice.
     if command.data.name == "search" {
         search_command(ctx, &command, guild_id).await;
+        return;
+    }
+    if command.data.name == "commands" {
+        commands_command(ctx, &command).await;
         return;
     }
 
@@ -1682,6 +1687,30 @@ fn requested_by(command: &CommandInteraction) -> RequestedBy {
     }
 }
 
+/// Send docs/COMMANDS.md to whoever asked, as direct messages.
+async fn commands_command(ctx: &Context, command: &CommandInteraction) {
+    let sent = async {
+        let channel = command.user.create_dm_channel(&ctx.http).await?;
+        for page in help::pages() {
+            channel
+                .send_message(&ctx.http, CreateMessage::new().content(page))
+                .await?;
+        }
+        Ok::<_, serenity::Error>(())
+    }
+    .await;
+    let answer = match sent {
+        Ok(()) => "Sent you the commands in a direct message".to_owned(),
+        Err(err) => {
+            warn!(user = %command.user.id, error = %err, "could not send the command list");
+            "I couldn't send you a direct message. Allow direct messages from this server \
+             (click the server name, then Privacy Settings) and try again."
+                .to_owned()
+        }
+    };
+    respond(ctx, command, answer).await;
+}
+
 async fn respond(ctx: &Context, command: &CommandInteraction, message: impl Into<String>) {
     let builder = EditInteractionResponse::new().content(message.into());
     if let Err(err) = command.edit_response(&ctx.http, builder).await {
@@ -1833,6 +1862,7 @@ fn commands() -> Vec<CreateCommand> {
                 "delete_channel",
                 "Also delete the channel /setup created",
             )),
+        CreateCommand::new("commands").description("Send you the list of commands in a direct message"),
         CreateCommand::new("join").description("Join your current voice channel"),
         CreateCommand::new("leave").description("Disconnect and clear the queue"),
         CreateCommand::new("stay")

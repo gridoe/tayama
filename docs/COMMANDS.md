@@ -68,6 +68,12 @@ Saved per server, up to 200 tracks each, and kept across restarts.
 
 Without `/stay`, the bot leaves after fifteen minutes alone in a channel. It never joins a channel by itself.
 
+### Help
+
+| Command | What it does |
+|---|---|
+| `/commands` | Sends you this list in a direct message. If your direct messages from the server are off, it says so instead. |
+
 ### Server settings
 
 These need the Manage Server permission.
