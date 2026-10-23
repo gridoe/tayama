@@ -475,7 +475,9 @@ fn is_public_result(name: &str, subcommand: Option<&str>) -> bool {
     match name {
         "playlist" => subcommand == Some("play"),
         "play" | "next" | "skip" | "back" | "stop" | "pause" | "resume" | "seek" | "loop"
-        | "shuffle" | "clear" | "remove" | "move" | "skipto" | "volume" | "join" => true,
+        | "shuffle" | "clear" | "remove" | "move" | "skipto" | "volume" | "join" | "autoplay" => {
+            true
+        }
         _ => false,
     }
 }
@@ -539,6 +541,7 @@ fn is_control_command(name: &str) -> bool {
             | "shuffle"
             | "volume"
             | "jumpsongs"
+            | "autoplay"
             | "stay"
     )
 }
@@ -789,6 +792,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "loop" => actions::toggle_loop(guild_id).await,
         "shuffle" => actions::shuffle(guild_id).await,
         "jumpsongs" => change_jump_mode(guild_id, boolean_named(&command, "enabled")).await,
+        "autoplay" => change_autoplay(guild_id, boolean_named(&command, "enabled")).await,
         "back" => match queue::back(guild_id).await {
             Some(title) => Ok(format!("Playing previous · {title}")),
             None => Err("There is no previous track.".to_owned()),
@@ -867,6 +871,18 @@ async fn change_jump_mode(
     } else {
         "Jumps keep the tracks in between.".to_owned()
     })
+}
+
+/// `/autoplay`: the panel's Autoplay button, for servers that cannot see one.
+async fn change_autoplay(guild_id: GuildId, enabled: Option<bool>) -> Result<String, String> {
+    let enabled = match enabled {
+        Some(enabled) => enabled,
+        None => !settings::autoplay(guild_id).await,
+    };
+    settings::set_autoplay(guild_id, enabled)
+        .await
+        .map_err(|err| crate::actions::failure("save autoplay", err))?;
+    Ok(if enabled { "Autoplay on" } else { "Autoplay off" }.to_owned())
 }
 
 fn setting_error(err: anyhow::Error) -> String {
@@ -1986,6 +2002,13 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommand::new("shuffle").description("Shuffle the queue"),
         CreateCommand::new("jumpsongs")
             .description("Skip the tracks in between when jumping from the panel")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Boolean,
+                "enabled",
+                "Omit to flip the current setting",
+            )),
+        CreateCommand::new("autoplay")
+            .description("Carry on with related tracks when the queue runs out")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Boolean,
                 "enabled",

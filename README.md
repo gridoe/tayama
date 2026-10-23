@@ -115,7 +115,7 @@ The full list, with every option, the channel commands and what DJ mode limits, 
 | `/queue`, `/nowplaying` | What is playing and what comes next. |
 | `/remove`, `/move`, `/skipto`, `/clear`, `/shuffle` | Edit the queue. `/skipto` keeps the tracks it skips over. |
 | `/seek` | `1:30`, `90`, or `+15` and `-15` from the current position. |
-| `/loop`, `/volume` | Loop the current track; volume from 0 to 200%. |
+| `/loop`, `/volume`, `/autoplay` | Loop the current track; volume from 0 to 200%; related tracks when the queue runs out. |
 | `/jumpsongs` | Whether a jump from the panel drops the tracks in between (on by default). |
 | `/playlist save`, `add`, `play`, `show`, `list`, `delete` | Saved playlists, per server, up to 200 tracks each. |
 | `/join`, `/leave`, `/stay` | Voice. `/stay` keeps the bot in its channel after everyone leaves, and across restarts. |

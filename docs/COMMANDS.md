@@ -12,7 +12,7 @@ Positions are counted from 1, as `/queue` numbers them, so `1` is the next track
 
 Options are given as `name:value`. Optional ones are in square brackets.
 
-Answers are private, except in a server without a panel channel: there `/play`, `/next`, `/pause`, `/resume`, `/skip`, `/back`, `/stop`, `/seek`, `/loop`, `/volume`, the queue edits, `/join` and `/playlist play` post what they did for the whole channel, and a floating player appears under the first one. Only the latest answer is kept, for ten seconds, and it is deleted with the player when the bot leaves. Errors stay private.
+Answers are private, except in a server without a panel channel: there `/play`, `/next`, `/pause`, `/resume`, `/skip`, `/back`, `/stop`, `/seek`, `/loop`, `/volume`, `/autoplay`, the queue edits, `/join` and `/playlist play` post what they did for the whole channel, and a floating player appears under the first one. Only the latest answer is kept, for ten seconds, and it is deleted with the player when the bot leaves. Errors stay private.
 
 ### Playing
 
@@ -44,6 +44,7 @@ A playlist or album link queues its first 50 tracks. A link to a video inside a 
 | `/clear` | Empties the queue but lets the current track finish. **DJ** |
 | `/shuffle` | Shuffles the queue. **DJ** |
 | `/jumpsongs [enabled:]` | Whether a jump from the panel's menu drops the tracks in between (on by default) or keeps them, like `/skipto`. Leave the option out to flip it. **DJ** |
+| `/autoplay [enabled:]` | When the queue runs out, carry on with related tracks, like the panel's Autoplay button. Saved per server. Leave the option out to flip it. **DJ** |
 
 ### Saved playlists
 
