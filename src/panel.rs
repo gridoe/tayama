@@ -1028,6 +1028,7 @@ async fn view(guild_id: GuildId) -> View {
                     duration: next.duration,
                     requester: next.requester.clone(),
                     video_id: next.source.video_id().map(str::to_owned),
+                    wide: None,
                 }),
                 true,
             ),
@@ -1047,6 +1048,13 @@ async fn view(guild_id: GuildId) -> View {
         queue_len: snapshot.queue_len,
         flash: live_flash(guild_id),
     }
+}
+
+/// The cover, full width under the text, in the shape of the video: 16:9 for
+/// a wide one, otherwise the 4:3 image, so neither gets letterbox bars.
+fn cover(video_id: &str, wide: Option<bool>) -> String {
+    let size = if wide == Some(false) { "hqdefault" } else { "hq720" };
+    format!("https://i.ytimg.com/vi/{video_id}/{size}.jpg")
 }
 
 /// A stable key for "did anything visible change?".
@@ -1111,8 +1119,7 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             if let Some(video_id) = &current.video_id {
                 embed = embed
                     .url(format!("https://music.youtube.com/watch?v={video_id}"))
-                    // Full width under the text; hq720 is 16:9, so no letterbox bars.
-                    .image(format!("https://i.ytimg.com/vi/{video_id}/hq720.jpg"));
+                    .image(cover(video_id, current.wide));
             }
         }
         None => {
@@ -1378,6 +1385,7 @@ mod tests {
                 name: "iv".to_owned(),
             }),
             video_id: video_id.map(str::to_owned),
+            wide: None,
         }
     }
 
@@ -1725,5 +1733,12 @@ mod tests {
         assert!(pushes_player_up(player, MessageId::new(11), true, false), "an answer");
         assert!(pushes_player_up(player, MessageId::new(11), false, false));
         assert!(pushes_player_up(player, MessageId::new(11), false, true), "another bot's buttons");
+    }
+
+    #[test]
+    fn cover_follows_the_shape_of_the_video() {
+        assert!(super::cover("a", Some(true)).ends_with("/a/hq720.jpg"));
+        assert!(super::cover("a", None).ends_with("/a/hq720.jpg"));
+        assert!(super::cover("a", Some(false)).ends_with("/a/hqdefault.jpg"));
     }
 }

@@ -38,6 +38,9 @@ pub struct Resolved {
     pub title: String,
     pub author: String,
     pub duration: Option<Duration>,
+    /// Whether the video is wider than 4:3, from its video formats. `None`
+    /// when the answer lists none.
+    pub wide: Option<bool>,
 }
 
 pub fn client() -> Result<Client> {
@@ -205,7 +208,31 @@ fn pick(response: &Value, video_id: &str) -> Result<Resolved> {
             .to_owned(),
         // Live streams report 0 (or nothing); the panel then draws no bar.
         duration: length_seconds(response),
+        wide: wide(formats),
     })
+}
+
+/// Read the shape of the picture from the largest video format, so the panel
+/// can show a cover that fits it.
+fn wide(formats: &[Value]) -> Option<bool> {
+    let (width, height) = formats
+        .iter()
+        .filter(|format| {
+            format
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .is_some_and(|mime| mime.starts_with("video/"))
+        })
+        .filter_map(|format| {
+            Some((
+                format.get("width").and_then(Value::as_u64)?,
+                format.get("height").and_then(Value::as_u64)?,
+            ))
+        })
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .max_by_key(|(width, height)| width * height)?;
+    // Halfway between 4:3 (1.33) and 16:9 (1.78).
+    Some(width * 100 / height > 155)
 }
 
 fn length_seconds(response: &Value) -> Option<Duration> {
@@ -219,4 +246,24 @@ fn length_seconds(response: &Value) -> Option<Duration> {
         })
         .filter(|seconds| *seconds > 0)?;
     Some(Duration::from_secs(seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn the_largest_video_format_decides_the_shape() {
+        let formats = |sizes: &[(u64, u64)]| -> Vec<serde_json::Value> {
+            let mut formats = vec![json!({ "mimeType": "audio/webm; codecs=\"opus\"" })];
+            for (width, height) in sizes {
+                formats.push(json!({ "mimeType": "video/mp4", "width": width, "height": height }));
+            }
+            formats
+        };
+        assert_eq!(super::wide(&formats(&[(426, 240), (1920, 1080)])), Some(true));
+        assert_eq!(super::wide(&formats(&[(320, 240), (640, 480)])), Some(false));
+        assert_eq!(super::wide(&formats(&[(1080, 1080)])), Some(false));
+        assert_eq!(super::wide(&formats(&[])), None);
+    }
 }

@@ -207,6 +207,8 @@ pub struct Current {
     pub duration: Option<Duration>,
     pub requester: Option<RequestedBy>,
     pub video_id: Option<String>,
+    /// Whether the picture is wider than 4:3; unknown until the stream resolves.
+    pub wide: Option<bool>,
 }
 
 /// Everything the panel needs, read without holding a lock across an await.
@@ -673,6 +675,7 @@ struct Prepared {
     title: String,
     artist: Option<String>,
     duration: Option<Duration>,
+    wide: Option<bool>,
     proxy: Option<proxy::Proxy>,
 }
 
@@ -685,6 +688,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
             title: track.title.clone(),
             artist: track.artist.clone(),
             duration: track.duration,
+            wide: None,
             proxy: None,
         }),
         Source::Url(url) => Ok(Prepared {
@@ -692,6 +696,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
             title: track.title.clone(),
             artist: track.artist.clone(),
             duration: track.duration,
+            wide: None,
             proxy: None,
         }),
         Source::Youtube(video_id) => {
@@ -723,6 +728,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
                     Some(resolved.author)
                 },
                 duration: resolved.duration.or(track.duration),
+                wide: resolved.wide,
                 proxy: Some(stream),
             })
         }
@@ -786,6 +792,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             duration: track.duration,
             requester: track.requester.clone(),
             video_id: track.source.video_id().map(str::to_owned),
+            wide: None,
         });
 
         match build_input(&track).await {
@@ -846,6 +853,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     duration: prepared.duration,
                     requester: track.requester,
                     video_id: track.source.video_id().map(str::to_owned),
+                    wide: prepared.wide,
                 });
                 *state.last_info.lock().await = None;
                 *state.preparing.lock().await = false;

@@ -24,10 +24,11 @@ async fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     let resolved = resolve::resolve(&video_id).await?;
     println!(
-        "  title:    {}\n  author:   {}\n  duration: {:?}\n  mime:     {}\n  length:   {} bytes\n  took:     {:?}",
+        "  title:    {}\n  author:   {}\n  duration: {:?}\n  wide:     {:?}\n  mime:     {}\n  length:   {} bytes\n  took:     {:?}",
         resolved.title,
         resolved.author,
         resolved.duration,
+        resolved.wide,
         resolved.mime,
         resolved.length,
         started.elapsed()
