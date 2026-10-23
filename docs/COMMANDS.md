@@ -90,7 +90,7 @@ These are typed as ordinary messages in the bot's channel: the one `/setup` made
 |---|---|
 | `a song name` | Queues the best match. |
 | `a link` | Queues the track, playlist, album or Spotify link, as `/play` does. |
-| `!a song name` | Posts a menu with the top ten results to pick from. It disappears after 90 seconds, or when you search again. |
+| `!a song name` | Posts a menu with the top ten results, under your name. Only you can pick from it. It disappears after 90 seconds, or when you search again. |
 | An audio file | Upload it to the channel and it is queued under its file name. MP3, M4A, AAC, Ogg, Opus, WAV, FLAC and WebM work. |
 
 One request every five seconds per person. Messages longer than 500 characters are refused.

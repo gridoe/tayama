@@ -121,12 +121,15 @@ the result is not what the arrow says.
       the picker closes after a few seconds.
 - [ ] The `/search` picker Cancel button closes it.
 - [ ] `/search` with no results says so; an empty query shows usage.
-- [ ] `!<query>` in the channel posts an in-channel picker that other members can
-      see and use.
+- [ ] `!<query>` in the channel posts an in-channel picker headed
+      `**name** · Search · query`. Everyone sees it; only the person who
+      searched can pick or cancel. Anyone else is told privately whose search
+      it is, and the picker stays as it was.
 - [ ] Selecting a result while not in voice says to join a voice channel; the
       picker stays open, and selecting again after joining works.
 - [ ] Open a `!` picker, restart the bot, then select it: it still queues the
-      chosen video (the selected option carries the video id).
+      chosen video (the selected option carries the video id). After a restart
+      the bot no longer knows who searched, so anyone can pick from it.
 - [ ] `/search` and picker selection are allowed to non-DJ members when DJ mode is
       on (requests are open).
 - [ ] A search failure is now logged with the query and error in

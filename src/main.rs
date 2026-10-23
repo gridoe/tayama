@@ -29,7 +29,8 @@ use serenity::all::{
     Attachment, ButtonStyle, ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType,
     ComponentInteraction, ComponentInteractionDataKind, Context, CreateActionRow,
     CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption, CreateMessage,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse,
+    CreateInteractionResponseFollowup, CreateSelectMenu, CreateSelectMenuKind,
+    CreateSelectMenuOption, EditInteractionResponse,
     EditMessage, EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
     MessageBuilder, MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption,
     ResolvedValue, RoleId, UserId, VoiceState,
@@ -63,9 +64,15 @@ const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
 /// the best match, `!text` opens the picker. Song titles almost never start
 /// with a bang, so this steals practically nothing from normal requests.
 const SEARCH_PREFIX: char = '!';
-/// Pickers currently open, keyed by message. Value is who opened it and where,
-/// so a new search only replaces that person's previous picker.
-static PICKERS: LazyLock<DashMap<MessageId, (ChannelId, UserId)>> = LazyLock::new(DashMap::new);
+/// A shared picker posted in the channel: where, and who searched. Only that
+/// person picks from it, and a new search replaces only their own.
+struct Picker {
+    channel: ChannelId,
+    owner: UserId,
+    owner_name: String,
+}
+
+static PICKERS: LazyLock<DashMap<MessageId, Picker>> = LazyLock::new(DashMap::new);
 const PICKER_TTL: Duration = Duration::from_secs(90);
 
 fn text_requests_enabled() -> bool {
@@ -300,7 +307,7 @@ impl EventHandler for Handler {
             return;
         }
         if let Some(query) = content.strip_prefix(SEARCH_PREFIX) {
-            open_search_from_text(&ctx, guild_id, channel_id, message.author.id, query).await;
+            open_search_from_text(&ctx, guild_id, channel_id, &by, query).await;
             return;
         }
 
@@ -1190,7 +1197,7 @@ async fn open_search_from_text(
     ctx: &Context,
     guild_id: GuildId,
     channel_id: ChannelId,
-    user_id: UserId,
+    by: &RequestedBy,
     query: &str,
 ) {
     let query = query.trim();
@@ -1202,7 +1209,6 @@ async fn open_search_from_text(
     let hits = match search::search_songs(query, 10).await {
         Ok(hits) => hits,
         Err(err) => {
-            warn!(%query, error = %err, "search failed");
             feedback(
                 ctx,
                 guild_id,
@@ -1227,7 +1233,7 @@ async fn open_search_from_text(
     // A second search replaces this person's earlier picker, not anyone else's.
     let previous = PICKERS
         .iter()
-        .find(|entry| entry.value() == &(channel_id, user_id))
+        .find(|entry| entry.channel == channel_id && entry.owner == by.id)
         .map(|entry| *entry.key());
     if let Some(previous) = previous {
         forget_picker(previous);
@@ -1235,7 +1241,13 @@ async fn open_search_from_text(
     }
 
     let builder = CreateMessage::new()
-        .content(format!("**Search** · {query}"))
+        .content(
+            MessageBuilder::new()
+                .push_bold_safe(by.name.as_str())
+                .push(" · Search · ")
+                .push_safe(query)
+                .build(),
+        )
         .components(search_components(&hits))
         .allowed_mentions(CreateAllowedMentions::new());
     match channel_id.send_message(&ctx.http, builder).await {
@@ -1249,7 +1261,14 @@ async fn open_search_from_text(
                     at: Instant::now(),
                 },
             );
-            PICKERS.insert(message.id, (channel_id, user_id));
+            PICKERS.insert(
+                message.id,
+                Picker {
+                    channel: channel_id,
+                    owner: by.id,
+                    owner_name: by.name.clone(),
+                },
+            );
 
             let http = ctx.http.clone();
             let id = message.id;
@@ -1416,6 +1435,26 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         return;
     }
 
+    // A shared picker belongs to whoever searched; the rest can look.
+    let clicker = component
+        .member
+        .as_ref()
+        .map_or(component.user.id, |member| member.user.id);
+    let refusal = PICKERS
+        .get(&message_id)
+        .and_then(|picker| not_your_picker(picker.owner, &picker.owner_name, clicker));
+    if let Some(text) = refusal {
+        let _ = component
+            .create_followup(
+                &ctx.http,
+                CreateInteractionResponseFollowup::new()
+                    .content(text)
+                    .ephemeral(true),
+            )
+            .await;
+        return;
+    }
+
     // The guild comes from the interaction; the in-memory session is only a
     // cache of the search metadata. A restart loses it, but the selected option
     // carries the video id, so the picker can still queue the choice.
@@ -1544,6 +1583,13 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
             .await;
         }
     }
+}
+
+/// What someone other than the searcher is told when they pick from a shared
+/// picker, or nothing when it is theirs.
+fn not_your_picker(owner: UserId, owner_name: &str, clicker: UserId) -> Option<String> {
+    (owner != clicker)
+        .then(|| format!("This search is {owner_name}'s. Type `!song name` for your own."))
 }
 
 /// Setup, teardown and `requestchannel` are for server managers; Discord grants
@@ -2137,5 +2183,17 @@ mod tests {
         ] {
             assert!(!is_public_result(name, None), "{name}");
         }
+    }
+
+    #[test]
+    fn only_the_searcher_picks_from_a_shared_picker() {
+        use serenity::all::UserId;
+
+        let owner = UserId::new(1);
+        assert_eq!(super::not_your_picker(owner, "iv", owner), None);
+        assert_eq!(
+            super::not_your_picker(owner, "iv", UserId::new(2)).as_deref(),
+            Some("This search is iv's. Type `!song name` for your own.")
+        );
     }
 }
