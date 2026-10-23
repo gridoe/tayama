@@ -1025,17 +1025,23 @@ fn start_ticker() {
                 .chain(FLOATING.iter())
                 .map(|panel| (*panel.key(), Arc::clone(panel.value())))
                 .collect();
-            if ticks.is_multiple_of(VERIFY_EVERY) {
-                for (guild_id, panel) in &panels {
-                    verify(*guild_id, panel).await;
-                }
+            let check = ticks.is_multiple_of(VERIFY_EVERY);
+            // Every panel at once, so one that Discord is throttling cannot hold
+            // up the clocks of the others. The tick still waits for them all,
+            // so a slow panel never piles up a queue of its own.
+            let mut work = tokio::task::JoinSet::new();
+            for (guild_id, panel) in panels {
+                work.spawn(async move {
+                    if check {
+                        verify(guild_id, &panel).await;
+                    }
+                    if panel.kind == Kind::Floating {
+                        bump(guild_id, &panel).await;
+                    }
+                    refresh_panel(guild_id, &panel, false).await;
+                });
             }
-            for (guild_id, panel) in &panels {
-                if panel.kind == Kind::Floating {
-                    bump(*guild_id, panel).await;
-                }
-                refresh_panel(*guild_id, panel, false).await;
-            }
+            while work.join_next().await.is_some() {}
         }
     });
 }
