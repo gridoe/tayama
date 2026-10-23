@@ -182,8 +182,8 @@ A track is resolved by asking YouTube's `player` endpoint as the visionOS client
 
 - **[`ytmusic-rs`](https://github.com/sonorahq/ytmusic-rs)**: asking YouTube's `player`
   endpoint as the visionOS client, and retrying with the visitor id a refusal issues.
-- **[refryt](https://github.com/gridoe/refryt)**: where that resolver was first used, and
-  the reason this bot plays without yt-dlp.
+- **[refryt](https://github.com/gridoe/refryt)**: the same author's YouTube Music desktop
+  client, where that resolver was first used, and the reason this bot plays without yt-dlp.
 - **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the WEB_REMIX client version
   scheme and the songs-only search filter.
 - **[youtui](https://github.com/nick42d/youtui)**: `ytmapi-rs`, which the bot used for
@@ -193,6 +193,12 @@ A track is resolved by asking YouTube's `player` endpoint as the visionOS client
   **[Symphonia](https://github.com/pdeljanov/Symphonia)**: everything between the bot and
   Discord's voice servers.
 - **Apple Music**: the panel's colours.
+
+## See also
+
+**[refryt](https://github.com/gridoe/refryt)** is a native YouTube Music client for Linux,
+Windows and macOS, also written in Rust, by the same author. It is where most of what
+tayama knows about YouTube was worked out first.
 
 ## Licence
 
