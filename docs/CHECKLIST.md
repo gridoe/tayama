@@ -88,7 +88,8 @@ the result is not what the arrow says.
 - [ ] `/stop` stops playback, clears the queue, and shows the idle panel.
 - [ ] `/stop` prevents autoplay from restarting the radio.
 - [ ] `/back` returns to the previous track; with no history it errors.
-- [ ] `/loop` toggles looping; the footer shows `Loop on` / `Loop off`.
+- [ ] `/loop` toggles looping and answers `Repeat on` / `Repeat off`; the
+      repeat button lights up.
 - [ ] `/shuffle` shuffles the queue; with fewer than 2 tracks it errors.
 - [ ] `/clear` empties the queue but leaves the current track playing.
 - [ ] `/queue` shows the current track, the next 10, and the remaining count.
@@ -310,6 +311,12 @@ In a server with `/setup`:
 - [ ] `systemctl is-enabled tayama` says `enabled` (starts on boot).
 
 ## 15. Errors and edge cases
+
+- [ ] No answer, error or confirmation contains an emoji or a raw library error.
+- [ ] `/play` with an unavailable or private video link answers `Can't play that
+      track:` with YouTube's reason.
+- [ ] A queued track that cannot be played is skipped, and the panel says
+      `Skipped <title> · <reason>`.
 
 - [ ] No voice channel: `/join`, `/play`, `/next`, `/stay`, `/playlist play`
       explain what is missing.
