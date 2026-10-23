@@ -1060,7 +1060,7 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
                 .description(now_playing(view, current));
             if let Some(video_id) = &current.video_id {
                 embed = embed
-                    .url(format!("https://music.youtube.com/watch?v={video_id}"))
+                    .url(watch_url(video_id))
                     .image(
                         current
                             .cover
@@ -1109,7 +1109,10 @@ fn now_playing(view: &View, current: &Current) -> String {
         lines.push(match current.duration {
             Some(duration) => format!(
                 "{elapsed}  {}  {}",
-                bar(view.position, duration),
+                tint(
+                    &bar(view.position, duration),
+                    current.video_id.as_deref().map(watch_url).as_deref(),
+                ),
                 queue::format_clock(duration)
             ),
             None => elapsed,
@@ -1242,6 +1245,22 @@ fn bar(position: Duration, duration: Duration) -> String {
         out.push(if index < filled { FILLED } else { EMPTY });
     }
     out
+}
+
+/// Discord draws `━` and `─` at nearly the same weight, and plain text has no
+/// colour, so the played part is made a link to the track: links are the one
+/// text Discord colours.
+fn tint(bar: &str, link: Option<&str>) -> String {
+    let split = bar.find(EMPTY).unwrap_or(bar.len());
+    let (played, rest) = bar.split_at(split);
+    match link {
+        Some(link) if !played.is_empty() => format!("[{played}]({link}){rest}"),
+        _ => bar.to_owned(),
+    }
+}
+
+fn watch_url(video_id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={video_id}")
 }
 
 /// Trim to `limit` characters on a word boundary, adding an ellipsis.
@@ -1421,6 +1440,19 @@ mod tests {
 
         let text = bar(Duration::from_secs(120), Duration::from_secs(100));
         assert_eq!(text.chars().filter(|c| *c == FILLED).count(), SEGMENTS);
+    }
+
+    #[test]
+    fn the_played_part_of_the_bar_is_a_link() {
+        let half = bar(Duration::from_secs(50), Duration::from_secs(100));
+        let tinted = super::tint(&half, Some("https://x"));
+        let played: String = std::iter::repeat_n(FILLED, SEGMENTS / 2).collect();
+        assert!(tinted.starts_with(&format!("[{played}](https://x)")));
+        assert!(tinted.ends_with(super::EMPTY));
+        // Nothing played yet, or nowhere to link: the plain bar.
+        let empty = bar(Duration::ZERO, Duration::from_secs(100));
+        assert_eq!(super::tint(&empty, Some("https://x")), empty);
+        assert_eq!(super::tint(&half, None), half);
     }
 
     #[test]
