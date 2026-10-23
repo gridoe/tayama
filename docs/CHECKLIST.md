@@ -348,6 +348,12 @@ In a server with `/setup`:
       `tayama` unit.
 - [ ] `scripts/deploy.sh` completes, restarts the service, and leaves the panel in
       place.
+- [ ] `docker compose up -d --build` with a token in `.env` builds, starts, and
+      logs `connected as` and `panel icons ready`.
+- [ ] After `docker compose down` and `up -d`, the settings and playlists are
+      still there (the `data` volume).
+- [ ] With the Message Content intent off in the portal, the bot stops on start
+      and says how to fix it.
 
 ## Known limits (do not count as failures)
 

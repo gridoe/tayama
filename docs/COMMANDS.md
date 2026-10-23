@@ -82,7 +82,7 @@ These need the Manage Server permission.
 
 ## Channel commands
 
-These are typed as ordinary messages in the bot's channel: the one `/setup` made, or the one set with `/requestchannel`. They need `ENABLE_TEXT_REQUESTS=true` and the Message Content intent. Each message is deleted once it has been handled. The answer shows for a few seconds inside the panel, or, without a panel, as a message that deletes itself after ten seconds.
+These are typed as ordinary messages in the bot's channel: the one `/setup` made, or the one set with `/requestchannel`. They need the Message Content intent, and `ENABLE_TEXT_REQUESTS` left on. Each message is deleted once it has been handled. The answer shows for a few seconds inside the panel, or, without a panel, as a message that deletes itself after ten seconds.
 
 ### Requests
 

@@ -21,21 +21,39 @@ It was written to replace a Node.js bot running on Lavalink, on an Orange Pi wit
 
 ## Install
 
-There are no prebuilt binaries. It builds from source with Rust (edition 2024), and libopus is compiled in, so the host needs nothing extra.
+There are no prebuilt binaries; it builds from source. With Docker, nothing else is needed. Without it, the build needs Rust 1.88 or newer, CMake and a C compiler, since libopus is compiled in. The finished binary needs nothing extra on the host.
 
 ### Discord application
 
-1. Create an application and a bot in the [Discord developer portal](https://discord.com/developers/applications), and copy the token.
-2. For typed requests and the panel, turn on the **Message Content** intent on the Bot page.
-3. Invite it with the `bot` and `applications.commands` scopes. It needs View Channels, Send Messages, Embed Links, Read Message History, Manage Messages (to keep the panel channel clean and pin the panel), Connect and Speak. `/setup` also needs Manage Channels when it creates the channel itself.
+1. Create an application and a bot in the [Discord developer portal](https://discord.com/developers/applications), and copy the token from the Bot page.
+2. On the same page, turn on the **Message Content** intent. Typed requests and the panel need it; without it the bot stops on start and says so, unless `ENABLE_TEXT_REQUESTS=false` is set.
+3. Invite it with this link, putting the application ID from the General Information page in place of `YOUR_APP_ID`:
+
+   ```
+   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot+applications.commands&permissions=3238928
+   ```
+
+   That asks for View Channels, Send Messages, Embed Links, Read Message History, Manage Messages (to keep the panel channel clean and pin the panel), Manage Channels (for `/setup` to create its channel), Connect and Speak.
 
 Commands register per server when the bot starts or joins one, so they appear straight away.
+
+### With Docker
+
+```sh
+git clone https://github.com/gridoe/tayama.git
+cd tayama
+cp .env.example .env    # then put the token in .env
+docker compose up -d --build
+docker compose logs -f
+```
+
+The first build takes a few minutes. It builds for the machine it runs on, so the same steps work on a Raspberry Pi. Settings and playlists live in the `data` volume and survive rebuilds; `docker compose down -v` deletes them. To update, run `git pull` and `docker compose up -d --build` again.
 
 ### On a Linux host
 
 ```sh
 cargo build --release
-TAYAMA_TOKEN=… ENABLE_TEXT_REQUESTS=true TAYAMA_DATA_DIR=./data ./target/release/tayama
+TAYAMA_TOKEN=… TAYAMA_DATA_DIR=./data ./target/release/tayama
 ```
 
 ### On a Raspberry Pi or similar, as a service
@@ -56,7 +74,7 @@ journalctl -u tayama -f
 
 After that, `scripts/deploy.sh` builds, uploads the binary, swaps it in by rename, restarts the service and prints the recent log. `TAYAMA_HOST` (default `root@raspberrypi.local`) and `TAYAMA_SSH_KEY` point it somewhere else.
 
-`scripts/tayama.env` is the local copy of the environment file. It is ignored by git, since it holds the token.
+`scripts/tayama.env` is the local copy of the environment file, and can start as a copy of `.env.example`. It is ignored by git, since it holds the token.
 
 ## Configuration
 
@@ -65,8 +83,8 @@ Everything is set through the environment.
 | Variable | Meaning |
 |---|---|
 | `TAYAMA_TOKEN` | The bot token. Required. |
-| `ENABLE_TEXT_REQUESTS` | `true` turns on the message intents, typed requests and the panel. |
-| `TAYAMA_DATA_DIR` | Where the settings, playlists and uploads live. Default `/opt/tayama/data`. |
+| `ENABLE_TEXT_REQUESTS` | On by default. `false` turns off typed requests, the panel and the Message Content intent. |
+| `TAYAMA_DATA_DIR` | Where the settings, playlists and uploads live. Default `/opt/tayama/data`, or `/data` in Docker. |
 | `RUST_LOG` | Log filter, `info` by default. |
 | `TAYAMA_GUILD_ID`, `TAYAMA_VOICE_ID`, `TAYAMA_FILE` or `TAYAMA_PLAY`, `TAYAMA_SECONDS` | The unattended measurement run: join a channel on start, queue the given sources and exit after N seconds. `scripts/run-tayama.sh` uses these. |
 

@@ -31,7 +31,7 @@ use serenity::all::{
     CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption, CreateMessage,
     CreateInteractionResponseFollowup, CreateSelectMenu, CreateSelectMenuKind,
     CreateSelectMenuOption, EditInteractionResponse,
-    EditMessage, EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
+    EditMessage, EventHandler, GatewayError, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
     MessageBuilder, MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption,
     ResolvedValue, RoleId, UserId, VoiceState,
 };
@@ -76,9 +76,12 @@ static PICKERS: LazyLock<DashMap<MessageId, Picker>> = LazyLock::new(DashMap::ne
 const PICKER_TTL: Duration = Duration::from_secs(90);
 
 fn text_requests_enabled() -> bool {
-    env::var("ENABLE_TEXT_REQUESTS")
-        .map(|value| value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    parse_text_requests(env::var("ENABLE_TEXT_REQUESTS").ok().as_deref())
+}
+
+/// On unless set to `false`: the panel is the bot's main feature.
+fn parse_text_requests(value: Option<&str>) -> bool {
+    !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
 }
 
 struct Handler;
@@ -2055,13 +2058,27 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     info!("starting bot");
-    client.start().await?;
-    Ok(())
+    match client.start().await {
+        Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => Err(anyhow::anyhow!(
+            "The bot's Message Content intent is off. Turn it on in the developer portal \
+             (Bot, Privileged Gateway Intents), or set ENABLE_TEXT_REQUESTS=false."
+        )),
+        result => Ok(result?),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::search::SongHit;
+
+    #[test]
+    fn text_requests_are_on_unless_turned_off() {
+        assert!(super::parse_text_requests(None));
+        assert!(super::parse_text_requests(Some("true")));
+        assert!(super::parse_text_requests(Some("")));
+        assert!(!super::parse_text_requests(Some("false")));
+        assert!(!super::parse_text_requests(Some(" FALSE ")));
+    }
 
     fn hit(title: &str, artist: &str, duration: &str) -> SongHit {
         SongHit {
