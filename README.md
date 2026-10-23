@@ -76,7 +76,7 @@ Everything is set through the environment.
 
 `/setup` creates a `#music` channel, or adopts an existing one with `channel:`, and pins one message to it: the panel. Everything else posted there is deleted once it has been handled, so the panel is the channel's only content. Running `/setup` again repairs the panel instead of making a second one, and `/teardown` removes it (`delete_channel:true` removes the channel too).
 
-The panel shows the current track with its cover, a progress bar with the time played and the time left, and the next three tracks. Its buttons sit in two even rows of three, previous, play and pause, and next above repeat, autoplay and stop; a menu to jump to any of the next 25 tracks appears once two or more are queued. The buttons are grey with white icons, which the bot uploads once as its own emojis, and a mode that is on turns blue. The card is Apple Music red while playing and grey otherwise. Answers and the modes that are on show in the footer.
+The panel shows the current track with its cover, a progress bar between the time played and the track's length, and the next three tracks. Its buttons sit in two even rows of three, previous, play and pause, and next above repeat, autoplay and stop; a menu to jump to any of the next 25 tracks appears once two or more are queued. The buttons are grey with white icons, which the bot uploads once as its own emojis, and a mode that is on turns blue. The card is Apple Music red while playing and grey otherwise. Answers to typed requests show in the footer for a few seconds; a button press needs none, since the card itself changes.
 
 In the panel channel:
 

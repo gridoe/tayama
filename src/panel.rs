@@ -1084,16 +1084,16 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
         embed = embed.field(up_next_name(view.queue_len), up_next(view), false);
     }
 
-    // The footer holds one transient answer, or else the modes that are on:
-    // it never says what is off, and it changes without moving the card.
-    if let Some(text) = footer(view) {
-        embed = embed.footer(CreateEmbedFooter::new(text));
+    // The footer holds one transient answer, so it changes without moving
+    // the card. Modes are not repeated there: their buttons light up.
+    if let Some(flash) = &view.flash {
+        embed = embed.footer(CreateEmbedFooter::new(flash.text.clone()));
     }
 
     (embed, components(view))
 }
 
-/// Artist, the bar with elapsed and remaining time, and who asked for it.
+/// Artist, the bar between elapsed time and length, and who asked for it.
 fn now_playing(view: &View, current: &Current) -> String {
     let mut lines = Vec::new();
     if let Some(artist) = current
@@ -1110,7 +1110,7 @@ fn now_playing(view: &View, current: &Current) -> String {
             Some(duration) => format!(
                 "{elapsed}  {}  {}",
                 bar(view.position, duration),
-                remaining(view.position, duration)
+                queue::format_clock(duration)
             ),
             None => elapsed,
         });
@@ -1119,11 +1119,6 @@ fn now_playing(view: &View, current: &Current) -> String {
         lines.push(format!("-# Requested by {}", truncate(&requester.name, 32)));
     }
     lines.join("\n")
-}
-
-/// Time left, the way Apple Music shows it: `-2:24`.
-fn remaining(position: Duration, duration: Duration) -> String {
-    format!("-{}", queue::format_clock(duration.saturating_sub(position)))
 }
 
 fn up_next_name(queue_len: usize) -> String {
@@ -1158,18 +1153,6 @@ fn up_next(view: &View) -> String {
     lines.join("\n")
 }
 
-fn footer(view: &View) -> Option<String> {
-    if let Some(flash) = &view.flash {
-        return Some(flash.text.clone());
-    }
-    // Modes mean nothing while idle.
-    view.current.as_ref()?;
-    let modes: Vec<&str> = [(view.looping, "Repeat"), (view.autoplay, "Autoplay")]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect();
-    (!modes.is_empty()).then(|| modes.join(" · "))
-}
 
 fn components(view: &View) -> Vec<CreateActionRow> {
     let idle = view.current.is_none();
@@ -1369,8 +1352,10 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
     let Some(action) = action_for(&component.data.custom_id, &component.data.kind) else {
         return;
     };
-    match execute(guild_id, action).await {
-        Ok(text) | Err(text) => flash(guild_id, text),
+    // A button's result is already on the card (the state, the track, the lit
+    // button), so only a refusal needs words.
+    if let Err(text) = execute(guild_id, action).await {
+        flash(guild_id, text);
     }
     refresh_now(guild_id).await;
 }
@@ -1525,7 +1510,7 @@ mod tests {
         assert_eq!(lines[0], "Ryokuoushoku Shakai");
         assert!(lines[1].starts_with("1:20  "));
         assert!(lines[1].contains(FILLED));
-        assert!(lines[1].ends_with("  -2:24"));
+        assert!(lines[1].ends_with("  3:44"), "the full length, not the time left");
         assert_eq!(lines[2], "-# Requested by iv");
         assert_eq!(embed["title"], "Hana ni Natte");
         assert!(
@@ -1558,13 +1543,6 @@ mod tests {
             .to_owned();
         assert!(!description.contains(FILLED));
         assert_eq!(description, "Ryokuoushoku Shakai\n1:20\n-# Requested by iv");
-    }
-
-    #[test]
-    fn remaining_time_counts_down_and_stops_at_zero() {
-        let total = Duration::from_secs(224);
-        assert_eq!(super::remaining(Duration::from_secs(80), total), "-2:24");
-        assert_eq!(super::remaining(Duration::from_secs(300), total), "-0:00");
     }
 
     #[test]
@@ -1645,7 +1623,7 @@ mod tests {
         let mut view = sample(Some(current(None)), false);
         view.looping = true;
         let before = embed_json(&view);
-        assert_eq!(before["footer"]["text"], "Repeat");
+        assert!(before.get("footer").is_none());
 
         view.flash = Some(super::Flash {
             text: "Added to queue · Hana ni Natte".to_owned(),
@@ -1756,12 +1734,11 @@ mod tests {
     }
 
     #[test]
-    fn footer_names_only_the_modes_that_are_on() {
+    fn modes_show_on_their_buttons_not_in_the_footer() {
         let mut view = sample(Some(current(None)), false);
         view.autoplay = true;
-        assert_eq!(embed_json(&view)["footer"]["text"], "Autoplay");
         view.looping = true;
-        assert_eq!(embed_json(&view)["footer"]["text"], "Repeat · Autoplay");
+        assert!(embed_json(&view).get("footer").is_none());
     }
 
     #[test]

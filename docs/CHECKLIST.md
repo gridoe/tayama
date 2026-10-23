@@ -207,8 +207,8 @@ panel):
       autoplay, stop. All of them work.
 - [ ] The card is red while playing and grey when paused or idle; the author line
       reads Now Playing, Paused or Loading.
-- [ ] The bar line shows elapsed time on the left and remaining time, as `-2:24`,
-      on the right. "Requested by" sits under it.
+- [ ] The bar line shows elapsed time on the left and the track's length on the
+      right. "Requested by" sits under it.
 - [ ] Up Next shows three tracks with their artists, then "and N more".
 - [ ] The jump menu is absent with one queued track and works once a second track
       is queued.
@@ -218,15 +218,15 @@ panel):
 - [ ] The buttons and jump menu remain after several clock ticks (progress edits
       no longer resend unchanged components).
 - [ ] Idle and paused states do not produce constant edits.
-- [ ] Text-request feedback and button answers appear in the footer and clear
-      after ~8 seconds, without the card changing height.
+- [ ] Text-request feedback appears in the footer and clears after ~8 seconds,
+      without the card changing height. A button press shows no text unless
+      it is refused (for example, not the DJ).
 - [ ] The idle card says "Type a song name" in the panel channel and "Use /play"
       on the floating player.
 - [ ] The panel stays pinned and is the only message in the managed channel.
 - [ ] Deleting the panel while playing restores it; deleting while idle restores
       it within 5 minutes.
-- [ ] The footer names only the modes that are on (Repeat, Autoplay), and agrees
-      with the buttons.
+- [ ] Repeat and autoplay show only as lit buttons; the footer never names them.
 - [ ] With nothing playing, the transport buttons are dimmed but autoplay remains
       usable.
 
