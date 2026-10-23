@@ -282,6 +282,8 @@ In a server without `/setup`, from `#general`:
 - [ ] Chat in `#general`: once it has been quiet for about 2 seconds the player
       is posted again at the bottom and the old one deleted, never more than once
       every 5 seconds.
+- [ ] The floating player shows the cover small, in the corner; the panel
+      channel keeps it large.
 - [ ] The buttons and jump menu work on the floating player.
 - [ ] `/play` from another channel answers there but keeps the player in
       `#general`.

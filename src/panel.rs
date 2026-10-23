@@ -1062,10 +1062,18 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
                 embed = embed.url(watch_url(video_id));
                 // While loading, an unknown cover is left out rather than
                 // guessed: a placeholder in the wrong shape would jump.
-                match (&current.cover, view.loading) {
-                    (Some(art), _) => embed = embed.image(art.clone()),
-                    (None, false) => embed = embed.image(cover(video_id, current.wide)),
-                    (None, true) => {}
+                let art = match (&current.cover, view.loading) {
+                    (Some(art), _) => Some(art.clone()),
+                    (None, false) => Some(cover(video_id, current.wide)),
+                    (None, true) => None,
+                };
+                // The panel owns its channel and shows the cover large; the
+                // floating player shares a conversation, so it keeps it small.
+                if let Some(art) = art {
+                    embed = match kind {
+                        Kind::Dedicated => embed.image(art),
+                        Kind::Floating => embed.thumbnail(art),
+                    };
                 }
             }
         }
@@ -1492,6 +1500,17 @@ mod tests {
         // Autoplay is a setting and stays usable while idle.
         assert_eq!(modes[1]["custom_id"], "panel:autoplay");
         assert_eq!(modes[1]["disabled"], false);
+    }
+
+    #[test]
+    fn floating_player_keeps_the_cover_small() {
+        let view = sample(Some(current(Some("abc"))), false);
+        let (dedicated, _) = render(&view, Kind::Dedicated);
+        let (floating, _) = render(&view, Kind::Floating);
+        let dedicated = serde_json::to_value(&dedicated).expect("embed");
+        let floating = serde_json::to_value(&floating).expect("embed");
+        assert!(dedicated.get("image").is_some() && dedicated.get("thumbnail").is_none());
+        assert!(floating.get("thumbnail").is_some() && floating.get("image").is_none());
     }
 
     #[test]
