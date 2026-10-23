@@ -12,7 +12,7 @@ tayama is a Discord music bot written in Rust. It is one process: no Lavalink, n
 It was written to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
 
 - Plays links, playlists and albums, Spotify links, direct audio URLs and uploaded audio files, and searches by name.
-- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks. Without one, a floating player that keeps itself at the bottom of the channel.
+- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks. Without one, a floating player that sticks to the bottom of the channel and leaves no messages behind.
 - Memory use is about 15 MB while playing and 9 to 11 MB idle, on the Pi. The stripped aarch64 binary is about 15 MB.
 - Saved playlists, a DJ role, stay-in-voice, and per-server settings that survive a restart.
 
@@ -88,7 +88,12 @@ Answers appear for a few seconds in the panel's footer instead of as new message
 
 ### Without a dedicated channel
 
-In a server without `/setup`, a slash command that changes playback posts what it did for everyone, under the name of whoever asked, and the first one brings up a floating player: the same panel, unpinned, in that channel. Only the latest of those answers is kept, for ten seconds; each new one deletes the last. When the chat pushes the player up, it is posted again at the bottom once the channel has been quiet for two seconds, at most every five. It stays in the channel where it started. When the bot leaves voice, or `/setup` creates a panel channel, the player and the last answer are both deleted. With a panel channel, answers are private wherever the command is used.
+In a server without `/setup`, the first slash command that changes playback brings up a floating player: the same panel, unpinned, in that channel. It sticks to the bottom of the chat, and it leaves nothing behind.
+
+- **Sticky.** When new messages push the player up, it is posted again at the bottom once the channel has been quiet for two seconds, at most every five. It stays in the channel where it started.
+- **No clutter.** A command that changes playback posts what it did for everyone, under the name of whoever asked, but only the latest of those answers is kept, for ten seconds; each new one deletes the last. When the bot leaves voice, or `/setup` creates a panel channel, the player and the last answer are both deleted.
+
+With a panel channel, answers are private wherever the command is used.
 
 ### Commands
 
