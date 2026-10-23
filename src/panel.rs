@@ -1111,7 +1111,8 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             if let Some(video_id) = &current.video_id {
                 embed = embed
                     .url(format!("https://music.youtube.com/watch?v={video_id}"))
-                    .thumbnail(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
+                    // Full width under the text; hq720 is 16:9, so no letterbox bars.
+                    .image(format!("https://i.ytimg.com/vi/{video_id}/hq720.jpg"));
             }
         }
         None => {
