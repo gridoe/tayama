@@ -15,7 +15,7 @@ use songbird::{Event, EventContext, EventHandler, Songbird, TrackEvent};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-use crate::{panel, proxy, resolve, settings};
+use crate::{panel, proxy, resolve, settings, ytmusic};
 
 /// Shared HTTP client handed to songbird's HTTP source. It must be the same
 /// reqwest version songbird links against (0.12).
@@ -209,6 +209,8 @@ pub struct Current {
     pub video_id: Option<String>,
     /// Whether the picture is wider than 4:3; unknown until the stream resolves.
     pub wide: Option<bool>,
+    /// The artwork YouTube Music shows for the track, when it could be found.
+    pub cover: Option<String>,
 }
 
 /// Everything the panel needs, read without holding a lock across an await.
@@ -676,6 +678,7 @@ struct Prepared {
     artist: Option<String>,
     duration: Option<Duration>,
     wide: Option<bool>,
+    cover: Option<String>,
     proxy: Option<proxy::Proxy>,
 }
 
@@ -689,6 +692,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
             artist: track.artist.clone(),
             duration: track.duration,
             wide: None,
+            cover: None,
             proxy: None,
         }),
         Source::Url(url) => Ok(Prepared {
@@ -697,12 +701,18 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
             artist: track.artist.clone(),
             duration: track.duration,
             wide: None,
+            cover: None,
             proxy: None,
         }),
         Source::Youtube(video_id) => {
-            let resolved = resolve::resolve(video_id)
-                .await
-                .map_err(|err| format!("resolve {video_id}: {err}"))?;
+            // The cover is looked up alongside the stream, so it costs no time;
+            // without it the panel falls back to the video's own thumbnail.
+            let (resolved, cover) = tokio::join!(resolve::resolve(video_id), ytmusic::cover(video_id));
+            let resolved = resolved.map_err(|err| format!("resolve {video_id}: {err}"))?;
+            let cover = cover.unwrap_or_else(|err| {
+                debug!(%video_id, error = %err, "no cover");
+                None
+            });
             let stream = proxy::Proxy::start(
                 resolved.url.clone(),
                 resolved.mime.clone(),
@@ -729,6 +739,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
                 },
                 duration: resolved.duration.or(track.duration),
                 wide: resolved.wide,
+                cover,
                 proxy: Some(stream),
             })
         }
@@ -793,6 +804,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             requester: track.requester.clone(),
             video_id: track.source.video_id().map(str::to_owned),
             wide: None,
+            cover: None,
         });
 
         match build_input(&track).await {
@@ -854,6 +866,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     requester: track.requester,
                     video_id: track.source.video_id().map(str::to_owned),
                     wide: prepared.wide,
+                    cover: prepared.cover,
                 });
                 *state.last_info.lock().await = None;
                 *state.preparing.lock().await = false;

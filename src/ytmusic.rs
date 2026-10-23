@@ -202,6 +202,35 @@ pub async fn related(video_id: &str, limit: usize) -> Result<Vec<SongHit>> {
     Ok(radio_hits(&response, video_id, limit))
 }
 
+/// The artwork YouTube Music shows for a track: the square cover for a song,
+/// the 16:9 picture for a music video.
+pub async fn cover(video_id: &str) -> Result<Option<String>> {
+    let body = json!({
+        "context": context(),
+        "isAudioOnly": true,
+        "videoId": video_id,
+    });
+    let response = call("next", body).await.context("cover lookup failed")?;
+    Ok(cover_in(&response, video_id))
+}
+
+/// The largest thumbnail of the track's own row in a `next` answer.
+fn cover_in(response: &Value, video_id: &str) -> Option<String> {
+    renderers(response, "playlistPanelVideoRenderer")
+        .into_iter()
+        .find(|row| row.get("videoId").and_then(Value::as_str) == Some(video_id))?
+        .pointer("/thumbnail/thumbnails")?
+        .as_array()?
+        .iter()
+        .filter_map(|thumbnail| {
+            let url = thumbnail.get("url")?.as_str()?;
+            let width = thumbnail.get("width").and_then(Value::as_u64).unwrap_or(0);
+            Some((width, url))
+        })
+        .max_by_key(|(width, _)| *width)
+        .map(|(_, url)| url.to_owned())
+}
+
 /// The radio's tracks, without the seed itself and without repeats.
 fn radio_hits(response: &Value, seed: &str, limit: usize) -> Vec<SongHit> {
     let mut seen = std::collections::HashSet::new();
@@ -486,5 +515,24 @@ mod tests {
     fn track_total_ignores_thousands_separators() {
         assert_eq!(super::track_total("1,388 tracks"), Some(1388));
         assert_eq!(super::track_total("no count"), None);
+    }
+
+    #[test]
+    fn cover_is_the_largest_thumbnail_of_the_tracks_own_row() {
+        let response = serde_json::json!({ "contents": [
+            { "playlistPanelVideoRenderer": { "videoId": "other", "thumbnail": { "thumbnails": [
+                { "url": "https://example.com/other", "width": 900 }
+            ] } } },
+            { "playlistPanelVideoRenderer": { "videoId": "seed", "thumbnail": { "thumbnails": [
+                { "url": "https://example.com/small", "width": 60 },
+                { "url": "https://example.com/large", "width": 544 },
+                { "url": "https://example.com/medium", "width": 226 }
+            ] } } }
+        ] });
+        assert_eq!(
+            super::cover_in(&response, "seed").as_deref(),
+            Some("https://example.com/large")
+        );
+        assert_eq!(super::cover_in(&response, "missing"), None);
     }
 }

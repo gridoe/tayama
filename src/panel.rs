@@ -1029,6 +1029,7 @@ async fn view(guild_id: GuildId) -> View {
                     requester: next.requester.clone(),
                     video_id: next.source.video_id().map(str::to_owned),
                     wide: None,
+                    cover: None,
                 }),
                 true,
             ),
@@ -1050,8 +1051,8 @@ async fn view(guild_id: GuildId) -> View {
     }
 }
 
-/// The cover, full width under the text, in the shape of the video: 16:9 for
-/// a wide one, otherwise the 4:3 image, so neither gets letterbox bars.
+/// The fallback cover when YouTube Music's own artwork is unknown, in the
+/// shape of the video: 16:9 for a wide one, otherwise the 4:3 image.
 fn cover(video_id: &str, wide: Option<bool>) -> String {
     let size = if wide == Some(false) { "hqdefault" } else { "hq720" };
     format!("https://i.ytimg.com/vi/{video_id}/{size}.jpg")
@@ -1119,7 +1120,12 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             if let Some(video_id) = &current.video_id {
                 embed = embed
                     .url(format!("https://music.youtube.com/watch?v={video_id}"))
-                    .image(cover(video_id, current.wide));
+                    .image(
+                        current
+                            .cover
+                            .clone()
+                            .unwrap_or_else(|| cover(video_id, current.wide)),
+                    );
             }
         }
         None => {
@@ -1386,6 +1392,7 @@ mod tests {
             }),
             video_id: video_id.map(str::to_owned),
             wide: None,
+            cover: None,
         }
     }
 
