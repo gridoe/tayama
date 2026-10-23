@@ -259,7 +259,7 @@ In a server without `/setup`, from `#general`:
 - [ ] `/play` posts a public `**name** · Added …` message, with the player under
       it. The private reply is gone.
 - [ ] A second `/play` or `/skip` deletes the previous public answer; only the
-      latest one stays.
+      latest one stays, and it disappears by itself after 10 seconds.
 - [ ] Chat in `#general`: once it has been quiet for about 2 seconds the player
       is posted again at the bottom and the old one deleted, never more than once
       every 5 seconds.

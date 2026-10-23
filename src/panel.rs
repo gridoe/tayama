@@ -73,6 +73,8 @@ const FLASH_TTL: Duration = Duration::from_secs(8);
 const BUMP_QUIET: Duration = Duration::from_secs(2);
 /// Never repost a floating player more often than this.
 const MIN_BUMP_GAP: Duration = Duration::from_secs(5);
+/// How long a public answer stays above the floating player.
+const NOTE_TTL: Duration = Duration::from_secs(10);
 
 const QUEUE_SHOWN: usize = 5;
 const QUEUE_MENU: usize = 25;
@@ -553,6 +555,7 @@ async fn bump(guild_id: GuildId, panel: &Arc<Panel>) {
 }
 
 /// Keep `message` as the guild's one public answer and delete the previous.
+/// It goes by itself after [`NOTE_TTL`] unless a newer one replaced it.
 pub async fn replace_note(guild_id: GuildId, channel: ChannelId, message: MessageId) {
     let old = NOTES.insert(guild_id, (channel, message));
     if let (Some((old_channel, old_message)), Some(http)) = (old, http()) {
@@ -561,6 +564,21 @@ pub async fn replace_note(guild_id: GuildId, channel: ChannelId, message: Messag
     if let Err(err) = settings::set_note(guild_id, Some((channel, message))).await {
         error!(%guild_id, %err, "could not persist the public answer");
     }
+    tokio::spawn(async move {
+        tokio::time::sleep(NOTE_TTL).await;
+        if NOTES
+            .remove_if(&guild_id, |_, (_, current)| *current == message)
+            .is_none()
+        {
+            return;
+        }
+        if let Some(http) = http() {
+            let _ = channel.delete_message(&http, message).await;
+        }
+        if let Err(err) = settings::set_note(guild_id, None).await {
+            error!(%guild_id, %err, "could not clear the public answer");
+        }
+    });
 }
 
 async fn drop_note(guild_id: GuildId) {
