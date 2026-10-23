@@ -252,7 +252,37 @@ panel):
 - [ ] `/stay false` and `/leave` turn stay off.
 - [ ] A new request joins the requester's voice channel.
 
-## 13. Persistence and recovery
+## 13. Floating player
+
+In a server without `/setup`, from `#general`:
+
+- [ ] `/play` posts a public `**name** · Added …` message, with the player under
+      it. The private reply is gone.
+- [ ] Chat in `#general`: once it has been quiet for about 2 seconds the player
+      is posted again at the bottom and the old one deleted, never more than once
+      every 5 seconds.
+- [ ] The buttons and jump menu work on the floating player.
+- [ ] `/play` from another channel answers there but keeps the player in
+      `#general`.
+- [ ] `/queue`, `/nowplaying`, `/search` and errors stay private.
+- [ ] Delete the player by hand while the bot is in voice: it comes back.
+- [ ] `/stop` leaves the idle card in place.
+- [ ] `/leave`, the 15-minute idle leave and disconnecting the bot by hand each
+      delete the player.
+- [ ] Restart the service while it plays: the old player is deleted and no new
+      one appears until the next command.
+
+In a server with `/setup`:
+
+- [ ] `/play` in `#general` posts there publicly with a floating player, and the
+      dedicated panel updates as well.
+- [ ] A button on either player updates both.
+- [ ] Typed requests and slash commands in the panel channel behave as before:
+      private replies, no floating player.
+- [ ] `/setup channel:#general` removes the floating player in `#general`;
+      adopting another channel leaves it.
+
+## 14. Persistence and recovery
 
 - [ ] After a restart: settings survive (`autoplay` on/off, `jumpsongs`, DJ
       role/mode, stay, request channel, panel ids), and the panel's autoplay and
@@ -267,7 +297,7 @@ panel):
 - [ ] Attachments from the previous run are cleaned from the data directory.
 - [ ] `systemctl is-enabled tayama` says `enabled` (starts on boot).
 
-## 14. Errors and edge cases
+## 15. Errors and edge cases
 
 - [ ] No voice channel: `/join`, `/play`, `/next`, `/stay`, `/playlist play`
       explain what is missing.
@@ -284,7 +314,7 @@ panel):
 - [ ] Repeated long playback does not leave the panel frozen (self-heal may
       replace the message if Discord throttles it).
 
-## 15. Automated / operations
+## 16. Automated / operations
 
 - [ ] `cargo test` — 59 pass, 1 ignored.
 - [ ] `cargo clippy` shows only the repository's pre-existing lints.

@@ -30,8 +30,8 @@ use serenity::all::{
     CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption, CreateMessage,
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditInteractionResponse,
     EditMessage, EventHandler, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
-    MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption, ResolvedValue,
-    RoleId, UserId,
+    MessageBuilder, MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption,
+    ResolvedValue, RoleId, UserId, VoiceState,
 };
 use songbird::{SerenityInit, Songbird};
 use tracing::{error, info, warn};
@@ -199,6 +199,16 @@ impl EventHandler for Handler {
         let Some(guild_id) = message.guild_id else {
             return;
         };
+        let from_me = message.author.id == ctx.cache.current_user().id;
+        panel::note_message(
+            guild_id,
+            message.channel_id,
+            message.id,
+            from_me,
+            !message.components.is_empty(),
+        )
+        .await;
+
         let Some(channel_id) = managed_channel(guild_id).await else {
             return;
         };
@@ -332,6 +342,20 @@ impl EventHandler for Handler {
         };
 
         report(&ctx, guild_id, channel_id, result).await;
+        // A plain request channel has no panel of its own.
+        if !panel::has_panel(guild_id) && in_voice(&ctx, guild_id).await {
+            panel::anchor_floating(guild_id, channel_id).await;
+        }
+    }
+
+    async fn voice_state_update(&self, ctx: Context, _old: Option<VoiceState>, new: VoiceState) {
+        // The bot left voice, however it happened: the floating player goes.
+        if new.channel_id.is_none()
+            && new.user_id == ctx.cache.current_user().id
+            && let Some(guild_id) = new.guild_id
+        {
+            panel::drop_floating(guild_id).await;
+        }
     }
 
     async fn guild_create(&self, ctx: Context, guild: Guild, is_new: Option<bool>) {
@@ -357,6 +381,7 @@ impl EventHandler for Handler {
             info!(%guild_id, "panel message was deleted; reposting");
             panel::repost(guild_id).await;
         }
+        panel::floating_deleted(guild_id, deleted_message_id).await;
     }
 
     async fn channel_delete(
@@ -428,6 +453,47 @@ fn control_for(text: &str) -> Option<Control> {
         "shuffle" => Some(Control::Shuffle),
         "jumpsongs" => Some(Control::JumpSongs),
         _ => None,
+    }
+}
+
+/// Commands whose success is posted for the whole channel when they are used
+/// outside the panel channel. Lookups, searches and settings stay private.
+fn is_public_result(name: &str, subcommand: Option<&str>) -> bool {
+    match name {
+        "playlist" => subcommand == Some("play"),
+        "play" | "next" | "skip" | "back" | "stop" | "pause" | "resume" | "seek" | "loop"
+        | "shuffle" | "clear" | "remove" | "move" | "skipto" | "volume" | "join" | "leave" => true,
+        _ => false,
+    }
+}
+
+/// Whether the bot is connected to a voice channel in this guild.
+async fn in_voice(ctx: &Context, guild_id: GuildId) -> bool {
+    let Some(songbird) = songbird::get(ctx).await else {
+        return false;
+    };
+    let Some(call) = songbird.get(guild_id) else {
+        return false;
+    };
+    call.lock().await.current_channel().is_some()
+}
+
+/// Post a command's answer for everyone, under the name of whoever asked.
+async fn announce(ctx: &Context, channel_id: ChannelId, who: &str, text: &str) -> bool {
+    let content = MessageBuilder::new()
+        .push_bold_safe(who)
+        .push(" · ")
+        .push(text)
+        .build();
+    let builder = CreateMessage::new()
+        .content(content)
+        .allowed_mentions(CreateAllowedMentions::new());
+    match channel_id.send_message(&ctx.http, builder).await {
+        Ok(_) => true,
+        Err(err) => {
+            warn!(%channel_id, error = %err, "could not post a public answer");
+            false
+        }
     }
 }
 
@@ -712,14 +778,29 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         other => Err(format!("Unknown command `{other}`.")),
     };
 
+    // Outside the panel channel a successful change is everyone's business:
+    // it is posted in the channel, and the floating player follows it.
+    let public = panel::panel_channel(guild_id) != Some(command.channel_id)
+        && is_public_result(
+            &command.data.name,
+            subcommand(&command).map(|(name, _)| name),
+        );
     match result {
-        Ok(message) => respond(ctx, &command, message).await,
+        Ok(message) => {
+            let who = requested_by(&command).name;
+            if public && announce(ctx, command.channel_id, &who, &message).await {
+                let _ = command.delete_response(&ctx.http).await;
+                if in_voice(ctx, guild_id).await {
+                    panel::anchor_floating(guild_id, command.channel_id).await;
+                }
+            } else {
+                respond(ctx, &command, message).await;
+            }
+        }
         Err(message) => respond(ctx, &command, format!("⚠️ {message}")).await,
     }
 
-    if panel::has_panel(guild_id) {
-        panel::refresh_now(guild_id).await;
-    }
+    panel::refresh_now(guild_id).await;
 }
 
 /// Short, single-line replies for the text-control words: the panel already
@@ -1379,6 +1460,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
             |member| member.display_name().to_owned(),
         ),
     };
+    let who = by.name.clone();
     let hit = hits.into_iter().find(|hit| hit.video_id == video_id);
 
     let Some(songbird) = songbird::get(ctx).await else {
@@ -1410,6 +1492,20 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
     };
 
     match result {
+        // A /search outside the panel channel: the pick is posted for everyone
+        // and the private picker closes straight away.
+        Ok(text)
+            if ephemeral
+                && panel::panel_channel(guild_id) != Some(channel_id)
+                && announce(ctx, channel_id, &who, &text).await =>
+        {
+            forget_picker(message_id);
+            let _ = component.delete_response(&ctx.http).await;
+            if in_voice(ctx, guild_id).await {
+                panel::anchor_floating(guild_id, channel_id).await;
+            }
+            panel::refresh_now(guild_id).await;
+        }
         Ok(text) => {
             // Confirm in place, then close the sheet: nothing about the search
             // outlives the choice.
@@ -1890,10 +1986,14 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    let mut intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
+    // Message events are always wanted, without their content, so a floating
+    // player knows when chat has pushed it up.
+    let mut intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_VOICE_STATES
+        | GatewayIntents::GUILD_MESSAGES;
     if text_requests_enabled() {
         info!("text-channel requests enabled");
-        intents |= GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT;
+        intents |= GatewayIntents::MESSAGE_CONTENT;
     }
 
     let mut client = Client::builder(token, intents)
@@ -2009,5 +2109,27 @@ mod tests {
         assert_eq!(options[0]["name"], "name");
         assert_eq!(options[0]["required"], true);
         assert_eq!(options[1]["name"], "track");
+    }
+
+    #[test]
+    fn only_playback_changes_are_posted_publicly() {
+        use super::is_public_result;
+
+        for name in [
+            "play", "next", "skip", "back", "stop", "pause", "resume", "seek", "loop", "shuffle",
+            "clear", "remove", "move", "skipto", "volume", "join", "leave",
+        ] {
+            assert!(is_public_result(name, None), "{name}");
+        }
+        assert!(is_public_result("playlist", Some("play")));
+        for action in ["save", "add", "show", "list", "delete"] {
+            assert!(!is_public_result("playlist", Some(action)), "playlist {action}");
+        }
+        for name in [
+            "queue", "nowplaying", "search", "stay", "jumpsongs", "djrole", "djmode", "setup",
+            "teardown", "requestchannel",
+        ] {
+            assert!(!is_public_result(name, None), "{name}");
+        }
     }
 }

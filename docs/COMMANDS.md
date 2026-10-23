@@ -12,6 +12,8 @@ Positions are counted from 1, as `/queue` numbers them, so `1` is the next track
 
 Options are given as `name:value`. Optional ones are in square brackets.
 
+Answers are private, except outside the panel channel: there `/play`, `/next`, `/pause`, `/resume`, `/skip`, `/back`, `/stop`, `/seek`, `/loop`, `/volume`, the queue edits, `/join`, `/leave` and `/playlist play` post what they did for the whole channel, and a floating player appears under the first one. Errors stay private.
+
 ### Playing
 
 | Command | What it does |

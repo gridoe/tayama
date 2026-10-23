@@ -4,6 +4,11 @@
 //! in the managed channel is deleted; the panel is the channel's only content.
 //! Rendering is a pure function of queue state, so the panel is continuously
 //! reconciled rather than having to be updated from every call site.
+//!
+//! A command used anywhere else gets a floating player instead: the same
+//! panel, unpinned, posted under the command's answer and moved back to the
+//! bottom of that channel whenever the conversation goes quiet. It goes when
+//! the bot leaves voice. The dedicated channel never sees it.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -63,6 +68,11 @@ const HEAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 /// back without waiting for the next edit.
 const VERIFY_EVERY: u32 = 300;
 const FLASH_TTL: Duration = Duration::from_secs(8);
+/// A floating player moves to the bottom once the channel has been quiet this
+/// long, so a burst of chat costs one repost rather than one per message.
+const BUMP_QUIET: Duration = Duration::from_secs(2);
+/// Never repost a floating player more often than this.
+const MIN_BUMP_GAP: Duration = Duration::from_secs(5);
 
 const QUEUE_SHOWN: usize = 5;
 const QUEUE_MENU: usize = 25;
@@ -71,6 +81,7 @@ const PURGE_LIMIT: usize = 200;
 static HTTP: OnceLock<Arc<Http>> = OnceLock::new();
 static IDENTITY: OnceLock<Identity> = OnceLock::new();
 static PANELS: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
+static FLOATING: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
 static FLASHES: LazyLock<DashMap<GuildId, Flash>> = LazyLock::new(DashMap::new);
 static TICKER: OnceLock<()> = OnceLock::new();
 
@@ -79,7 +90,16 @@ struct Identity {
     avatar: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Pinned in the `/setup` channel.
+    Dedicated,
+    /// Follows the conversation in the channel where music was started.
+    Floating,
+}
+
 struct Panel {
+    kind: Kind,
     channel: ChannelId,
     inner: AsyncMutex<PanelInner>,
 }
@@ -94,6 +114,9 @@ struct PanelInner {
     slow_edits: u8,
     last_repost: Instant,
     broken: bool,
+    /// When a floating player should move back to the bottom of its channel.
+    bump_after: Option<Instant>,
+    last_bump: Instant,
 }
 
 /// Sliding-window limiter for panel edits.
@@ -163,7 +186,14 @@ fn bot_avatar() -> Option<String> {
 
 /// Register the deployed panel of a guild and keep it up to date.
 fn register(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Arc<Panel> {
-    let panel = Arc::new(Panel {
+    let panel = new_panel(Kind::Dedicated, channel, message);
+    PANELS.insert(guild_id, Arc::clone(&panel));
+    panel
+}
+
+fn new_panel(kind: Kind, channel: ChannelId, message: MessageId) -> Arc<Panel> {
+    Arc::new(Panel {
+        kind,
         channel,
         inner: AsyncMutex::new(PanelInner {
             message,
@@ -176,10 +206,31 @@ fn register(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Arc<Pa
             slow_edits: 0,
             last_repost: Instant::now(),
             broken: false,
+            bump_after: None,
+            last_bump: Instant::now()
+                .checked_sub(MIN_BUMP_GAP)
+                .unwrap_or_else(Instant::now),
         }),
-    });
-    PANELS.insert(guild_id, Arc::clone(&panel));
-    panel
+    })
+}
+
+fn map(kind: Kind) -> &'static DashMap<GuildId, Arc<Panel>> {
+    match kind {
+        Kind::Dedicated => &PANELS,
+        Kind::Floating => &FLOATING,
+    }
+}
+
+fn get(kind: Kind, guild_id: GuildId) -> Option<Arc<Panel>> {
+    map(kind).get(&guild_id).map(|panel| Arc::clone(&panel))
+}
+
+/// Whether `panel` is still the one registered for the guild: a panel that
+/// was replaced or dropped must not post anything more.
+fn is_current(guild_id: GuildId, panel: &Arc<Panel>) -> bool {
+    map(panel.kind)
+        .get(&guild_id)
+        .is_some_and(|current| Arc::ptr_eq(&current, panel))
 }
 
 pub fn has_panel(guild_id: GuildId) -> bool {
@@ -198,21 +249,32 @@ pub async fn is_panel_message(guild_id: GuildId, message_id: MessageId) -> bool 
     inner.message == message_id
 }
 
-/// Throttled refresh, used by the reconciler.
-pub async fn refresh(guild_id: GuildId) {
-    refresh_inner(guild_id, false).await;
-}
-
 /// Refresh requested by an action: it may bypass the reconciler gap, so a
 /// button click is visible immediately, but still waits out a short floor.
 pub async fn refresh_now(guild_id: GuildId) {
     refresh_inner(guild_id, true).await;
 }
 
+/// Refresh both of a guild's panels, side by side, so a forced refresh waits
+/// out one floor rather than two.
 async fn refresh_inner(guild_id: GuildId, force: bool) {
-    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
-        return;
-    };
+    let dedicated = get(Kind::Dedicated, guild_id);
+    let floating = get(Kind::Floating, guild_id);
+    tokio::join!(
+        async {
+            if let Some(panel) = dedicated {
+                refresh_panel(guild_id, &panel, force).await;
+            }
+        },
+        async {
+            if let Some(panel) = floating {
+                refresh_panel(guild_id, &panel, force).await;
+            }
+        },
+    );
+}
+
+async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
     let Some(http) = http() else { return };
 
     let mut inner = panel.inner.lock().await;
@@ -282,7 +344,7 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
                 inner.slow_edits = 0;
                 inner.broken = true;
                 drop(inner);
-                repost(guild_id).await;
+                repost_panel(guild_id, panel).await;
             }
         }
         Ok(Err(err)) => {
@@ -295,7 +357,7 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
             if panel.channel.message(&http, inner.message).await.is_err() {
                 inner.broken = true;
                 drop(inner);
-                repost(guild_id).await;
+                repost_panel(guild_id, panel).await;
             }
         }
         Err(_) => {
@@ -304,17 +366,20 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
     }
 }
 
-/// Post a fresh panel message (the previous one is gone or unreadable).
+/// Post a fresh dedicated panel (the previous one is gone or unreadable).
 pub async fn repost(guild_id: GuildId) {
-    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
-        return;
-    };
+    if let Some(panel) = get(Kind::Dedicated, guild_id) {
+        repost_panel(guild_id, &panel).await;
+    }
+}
+
+async fn repost_panel(guild_id: GuildId, panel: &Arc<Panel>) {
     let Some(http) = http() else { return };
 
     let mut inner = panel.inner.lock().await;
     // `broken` is the claim: the caller that saw a missing or throttled panel
     // set it, and every other refresher bails out above.
-    if !inner.broken {
+    if !inner.broken || !is_current(guild_id, panel) {
         return;
     }
     // A repost replaces the old message; if it still exists and cannot be
@@ -337,7 +402,9 @@ pub async fn repost(guild_id: GuildId) {
         .allowed_mentions(CreateAllowedMentions::new());
     match panel.channel.send_message(&http, builder).await {
         Ok(message) => {
-            let _ = message.pin(&http).await;
+            if panel.kind == Kind::Dedicated {
+                let _ = message.pin(&http).await;
+            }
             inner.message = message.id;
             inner.last_embed = Some(embed_key);
             inner.last_components = Some(components_key);
@@ -345,9 +412,7 @@ pub async fn repost(guild_id: GuildId) {
             inner.slow_edits = 0;
             inner.last_repost = Instant::now();
             inner.broken = false;
-            if let Err(err) = settings::set_panel(guild_id, panel.channel, message.id).await {
-                error!(%guild_id, %err, "could not persist the re-posted panel id");
-            }
+            persist(guild_id, panel, message.id).await;
             info!(%guild_id, message = %message.id, "posted the music panel");
         }
         Err(err) => {
@@ -355,6 +420,166 @@ pub async fn repost(guild_id: GuildId) {
             error!(%guild_id, error = %err, "could not post the music panel");
         }
     }
+}
+
+async fn persist(guild_id: GuildId, panel: &Panel, message: MessageId) {
+    let saved = match panel.kind {
+        Kind::Dedicated => settings::set_panel(guild_id, panel.channel, message).await,
+        Kind::Floating => settings::set_floating(guild_id, panel.channel, message).await,
+    };
+    if let Err(err) = saved {
+        error!(%guild_id, %err, "could not persist the panel id");
+    }
+}
+
+/// Post a floating player in `channel`, unless the guild already has one or
+/// that channel is the dedicated one. The first channel keeps it.
+pub async fn anchor_floating(guild_id: GuildId, channel: ChannelId) {
+    if panel_channel(guild_id) == Some(channel) || FLOATING.contains_key(&guild_id) {
+        return;
+    }
+    let Some(http) = http() else { return };
+
+    let (embed, components) = render(&view(guild_id).await);
+    let embed_key = json_key(&embed);
+    let components_key = json_key(&components);
+    let builder = CreateMessage::new()
+        .embed(embed)
+        .components(components)
+        .allowed_mentions(CreateAllowedMentions::new());
+    let message = match channel.send_message(&http, builder).await {
+        Ok(message) => message,
+        Err(err) => {
+            warn!(%guild_id, %channel, error = %err, "could not post the floating player");
+            return;
+        }
+    };
+
+    let panel = new_panel(Kind::Floating, channel, message.id);
+    {
+        let mut inner = panel.inner.lock().await;
+        inner.last_embed = Some(embed_key);
+        inner.last_components = Some(components_key);
+        inner.last_edit = Instant::now();
+        inner.last_bump = Instant::now();
+    }
+    // Two commands answered at once can both get here: the first one wins.
+    match FLOATING.entry(guild_id) {
+        dashmap::Entry::Occupied(_) => {
+            let _ = channel.delete_message(&http, message.id).await;
+            return;
+        }
+        dashmap::Entry::Vacant(slot) => {
+            slot.insert(Arc::clone(&panel));
+        }
+    }
+    persist(guild_id, &panel, message.id).await;
+    info!(%guild_id, %channel, message = %message.id, "posted the floating player");
+}
+
+/// Whether a message posted next to a floating player should move it down.
+/// Only a message newer than the player sits under it (ids are time-ordered),
+/// and the bot's own component messages (a fresh player) never count, so a
+/// repost cannot set off another.
+fn pushes_player_up(player: MessageId, message: MessageId, from_me: bool, has_components: bool) -> bool {
+    message > player && !(from_me && has_components)
+}
+
+/// A message arrived somewhere: if it sits under the floating player, move
+/// the player back to the bottom once the channel goes quiet.
+pub async fn note_message(
+    guild_id: GuildId,
+    channel: ChannelId,
+    message: MessageId,
+    from_me: bool,
+    has_components: bool,
+) {
+    let Some(panel) = get(Kind::Floating, guild_id) else {
+        return;
+    };
+    if panel.channel != channel {
+        return;
+    }
+    let mut inner = panel.inner.lock().await;
+    if pushes_player_up(inner.message, message, from_me, has_components) {
+        inner.bump_after = Some(Instant::now() + BUMP_QUIET);
+    }
+}
+
+fn bump_due(bump_after: Option<Instant>, last_bump: Instant, now: Instant) -> bool {
+    bump_after.is_some_and(|due| now >= due)
+        && now.saturating_duration_since(last_bump) >= MIN_BUMP_GAP
+}
+
+/// Move the floating player to the bottom: post the new one first, then
+/// delete the old one, so the channel is never left without a player.
+async fn bump(guild_id: GuildId, panel: &Arc<Panel>) {
+    let Some(http) = http() else { return };
+
+    let mut inner = panel.inner.lock().await;
+    let now = Instant::now();
+    if inner.broken || !is_current(guild_id, panel) || !bump_due(inner.bump_after, inner.last_bump, now) {
+        return;
+    }
+    inner.bump_after = None;
+    inner.last_bump = now;
+
+    let (embed, components) = render(&view(guild_id).await);
+    let embed_key = json_key(&embed);
+    let components_key = json_key(&components);
+    let builder = CreateMessage::new()
+        .embed(embed)
+        .components(components)
+        .allowed_mentions(CreateAllowedMentions::new());
+    match panel.channel.send_message(&http, builder).await {
+        Ok(message) => {
+            let old = std::mem::replace(&mut inner.message, message.id);
+            inner.last_embed = Some(embed_key);
+            inner.last_components = Some(components_key);
+            inner.last_edit = Instant::now();
+            inner.edits = Edits::default();
+            inner.slow_edits = 0;
+            let _ = panel.channel.delete_message(&http, old).await;
+            persist(guild_id, panel, message.id).await;
+            debug!(%guild_id, message = %message.id, "moved the floating player down");
+        }
+        Err(err) => {
+            warn!(%guild_id, error = %err, "could not move the floating player");
+        }
+    }
+}
+
+/// Remove the floating player, if there is one. The bot left voice.
+pub async fn drop_floating(guild_id: GuildId) {
+    let Some((_, panel)) = FLOATING.remove(&guild_id) else {
+        return;
+    };
+    let message = panel.inner.lock().await.message;
+    if let Some(http) = http() {
+        let _ = panel.channel.delete_message(&http, message).await;
+    }
+    if let Err(err) = settings::clear_floating(guild_id).await {
+        error!(%guild_id, %err, "could not clear the floating player");
+    }
+    info!(%guild_id, "removed the floating player");
+}
+
+/// Someone deleted the floating player while the bot is still in voice.
+pub async fn floating_deleted(guild_id: GuildId, message: MessageId) {
+    let Some(panel) = get(Kind::Floating, guild_id) else {
+        return;
+    };
+    let mut inner = panel.inner.lock().await;
+    if inner.message != message || inner.broken {
+        return;
+    }
+    inner.broken = true;
+    drop(inner);
+    repost_panel(guild_id, &panel).await;
+}
+
+fn floating_channel(guild_id: GuildId) -> Option<ChannelId> {
+    FLOATING.get(&guild_id).map(|panel| panel.channel)
 }
 
 /// Undo `/setup`: remove the panel, stop managing the channel, forget the
@@ -395,9 +620,15 @@ pub async fn teardown(
     })
 }
 
-/// The managed channel was deleted: stop tracking its panel.
+/// A channel was deleted: stop tracking any panel that lived in it.
 pub async fn forget_channel(guild_id: GuildId, channel: ChannelId) {
-    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
+    if floating_channel(guild_id) == Some(channel) {
+        FLOATING.remove(&guild_id);
+        if let Err(err) = settings::clear_floating(guild_id).await {
+            error!(%guild_id, %err, "could not clear the floating player");
+        }
+    }
+    let Some(panel) = get(Kind::Dedicated, guild_id) else {
         return;
     };
     if panel.channel != channel {
@@ -460,6 +691,11 @@ pub async fn setup(
             _ => (create_managed_channel(ctx, guild_id, name).await?, true),
         },
     };
+
+    // The dedicated channel never holds a floating player.
+    if floating_channel(guild_id) == Some(channel_id) {
+        drop_floating(guild_id).await;
+    }
 
     if let Some((old_channel, old_message)) = existing
         && old_channel != channel_id
@@ -637,16 +873,13 @@ async fn purge(http: Arc<Http>, channel: ChannelId, keep: MessageId) {
     info!(%channel, removed, "cleared messages from the managed channel");
 }
 
-async fn verify(guild_id: GuildId) {
-    let Some(panel) = PANELS.get(&guild_id).map(|panel| Arc::clone(&panel)) else {
-        return;
-    };
+async fn verify(guild_id: GuildId, panel: &Arc<Panel>) {
     let Some(http) = http() else { return };
 
     let mut inner = panel.inner.lock().await;
     match panel.channel.message(&http, inner.message).await {
         Ok(message) => {
-            if !message.pinned {
+            if panel.kind == Kind::Dedicated && !message.pinned {
                 let _ = message.pin(&http).await;
             }
         }
@@ -656,7 +889,7 @@ async fn verify(guild_id: GuildId) {
             }
             inner.broken = true;
             drop(inner);
-            repost(guild_id).await;
+            repost_panel(guild_id, panel).await;
         }
     }
 }
@@ -674,8 +907,19 @@ pub async fn restore(ctx: &Context) {
     init(ctx.http.clone(), name, avatar);
 
     for (guild_id, channel, message) in settings::panels().await {
-        register(guild_id, channel, message);
-        tokio::spawn(async move { verify(guild_id).await });
+        let panel = register(guild_id, channel, message);
+        tokio::spawn(async move { verify(guild_id, &panel).await });
+    }
+
+    // The queue a floating player showed is gone with the old process.
+    for (guild_id, channel, message) in settings::floating_panels().await {
+        let http = ctx.http.clone();
+        tokio::spawn(async move {
+            let _ = channel.delete_message(&http, message).await;
+            if let Err(err) = settings::clear_floating(guild_id).await {
+                error!(%guild_id, %err, "could not clear the floating player");
+            }
+        });
     }
 
     start_ticker();
@@ -692,14 +936,21 @@ fn start_ticker() {
         loop {
             interval.tick().await;
             ticks = ticks.wrapping_add(1);
-            let guilds: Vec<GuildId> = PANELS.iter().map(|panel| *panel.key()).collect();
+            let panels: Vec<(GuildId, Arc<Panel>)> = PANELS
+                .iter()
+                .chain(FLOATING.iter())
+                .map(|panel| (*panel.key(), Arc::clone(panel.value())))
+                .collect();
             if ticks.is_multiple_of(VERIFY_EVERY) {
-                for guild_id in &guilds {
-                    verify(*guild_id).await;
+                for (guild_id, panel) in &panels {
+                    verify(*guild_id, panel).await;
                 }
             }
-            for guild_id in guilds {
-                refresh(guild_id).await;
+            for (guild_id, panel) in &panels {
+                if panel.kind == Kind::Floating {
+                    bump(*guild_id, panel).await;
+                }
+                refresh_panel(*guild_id, panel, false).await;
             }
         }
     });
@@ -1056,8 +1307,9 @@ mod tests {
 
     use super::{
         ACCENT_IDLE, ACCENT_PAUSED, ACCENT_PLAYING, EDIT_LIMIT, EDIT_WINDOW, Edits, FILLED,
-        SEGMENTS, View, action_for, bar, render,
+        MIN_BUMP_GAP, SEGMENTS, View, action_for, bar, bump_due, pushes_player_up, render,
     };
+    use serenity::all::MessageId;
     use crate::queue::{Current, Queued, RequestedBy, Source};
     use serenity::all::{ComponentInteractionDataKind, UserId};
 
@@ -1391,5 +1643,32 @@ mod tests {
             rows[1]["components"][1]["emoji"]["name"],
             serde_json::json!("♾️")
         );
+    }
+
+    #[test]
+    fn floating_player_waits_for_quiet_and_keeps_its_gap() {
+        let start = Instant::now();
+        let long_ago = start;
+        let later = start + MIN_BUMP_GAP + Duration::from_secs(1);
+
+        assert!(!bump_due(None, long_ago, later), "nothing was posted under it");
+        let due = later + Duration::from_secs(2);
+        assert!(!bump_due(Some(due), long_ago, later), "chat is still going");
+        assert!(bump_due(Some(due), long_ago, due));
+        assert!(
+            !bump_due(Some(due), due - Duration::from_secs(1), due),
+            "it moved a moment ago"
+        );
+    }
+
+    #[test]
+    fn only_other_messages_push_the_player_up() {
+        let player = MessageId::new(10);
+        assert!(!pushes_player_up(player, player, true, true));
+        assert!(!pushes_player_up(player, MessageId::new(9), true, false), "the answer above it");
+        assert!(!pushes_player_up(player, MessageId::new(11), true, true), "a fresh player");
+        assert!(pushes_player_up(player, MessageId::new(11), true, false), "an answer");
+        assert!(pushes_player_up(player, MessageId::new(11), false, false));
+        assert!(pushes_player_up(player, MessageId::new(11), false, true), "another bot's buttons");
     }
 }

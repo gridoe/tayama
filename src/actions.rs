@@ -11,7 +11,7 @@ use tracing::warn;
 
 use crate::playlists::SavedTrack;
 use crate::queue::{self, Queued, RequestedBy};
-use crate::{resolve, search, spotify};
+use crate::{panel, resolve, search, spotify};
 
 pub async fn join_voice(
     ctx: &Context,
@@ -55,10 +55,12 @@ pub async fn leave(songbird: &Arc<Songbird>, guild_id: GuildId) -> Result<(), St
     queue::drop_proxy(guild_id).await;
     queue::reset_current(guild_id).await;
 
-    songbird
+    let left = songbird
         .remove(guild_id)
         .await
-        .map_err(|err| format!("could not leave: {err}"))
+        .map_err(|err| format!("could not leave: {err}"));
+    panel::drop_floating(guild_id).await;
+    left
 }
 
 /// Everything a request needs once it has been resolved to a source.

@@ -44,6 +44,12 @@ pub struct GuildSettings {
     /// dry. Off by default, and stored so a restart keeps the panel's choice.
     #[serde(default, skip_serializing_if = "is_false")]
     pub autoplay: bool,
+    /// The floating player posted outside the panel channel, so a restart can
+    /// remove it: the queue it showed does not survive one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating_channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating_message: Option<String>,
 }
 
 impl Default for GuildSettings {
@@ -57,6 +63,8 @@ impl Default for GuildSettings {
             dj_role: None,
             dj_mode: None,
             autoplay: false,
+            floating_channel: None,
+            floating_message: None,
         }
     }
 }
@@ -379,6 +387,57 @@ pub async fn clear_panel(guild_id: GuildId) -> Result<()> {
     Ok(())
 }
 
+/// Every guild with a floating player left from the previous run.
+pub async fn floating_panels() -> Vec<(GuildId, ChannelId, MessageId)> {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    settings
+        .guilds
+        .iter()
+        .filter_map(|(guild, entry)| {
+            let guild_id = guild.parse::<u64>().ok().map(GuildId::new)?;
+            let channel = parse_channel(entry.floating_channel.as_ref())?;
+            let message = entry
+                .floating_message
+                .as_ref()?
+                .parse::<u64>()
+                .ok()
+                .map(MessageId::new)?;
+            Some((guild_id, channel, message))
+        })
+        .collect()
+}
+
+pub async fn set_floating(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.floating_channel = Some(channel.get().to_string());
+    entry.floating_message = Some(message.get().to_string());
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
+pub async fn clear_floating(guild_id: GuildId) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let Some(entry) = settings.guilds.get_mut(&guild_id.get().to_string()) else {
+        return Ok(());
+    };
+    if entry.floating_channel.is_none() && entry.floating_message.is_none() {
+        return Ok(());
+    }
+    entry.floating_channel = None;
+    entry.floating_message = None;
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
 /// Forget everything `/setup` stored for a guild.
 pub async fn clear_setup(guild_id: GuildId) -> Result<()> {
     let mut state = STATE.lock().await;
@@ -540,5 +599,35 @@ mod tests {
         let json = serde_json::to_string(&guild).expect("serialise");
         let back: GuildSettings = serde_json::from_str(&json).expect("parse");
         assert_eq!(back.panel_message.as_deref(), Some("3"));
+    }
+
+    #[tokio::test]
+    async fn floating_player_survives_a_restart_until_cleared() {
+        use serenity::all::{ChannelId, GuildId, MessageId};
+
+        let _guard = TEST_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("tayama-settings-floating-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("settings.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(4444);
+        super::set_floating(guild, ChannelId::new(5), MessageId::new(6))
+            .await
+            .expect("floating player");
+        super::forget_cache().await;
+        assert_eq!(
+            super::floating_panels().await,
+            vec![(guild, ChannelId::new(5), MessageId::new(6))]
+        );
+        assert!(super::panels().await.is_empty());
+
+        super::clear_floating(guild).await.expect("clear");
+        super::forget_cache().await;
+        assert!(super::floating_panels().await.is_empty());
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
