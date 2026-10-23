@@ -2060,6 +2060,27 @@ async fn main() -> anyhow::Result<()> {
         .register_songbird()
         .await?;
 
+    let songbird = client.data.read().await.get::<songbird::SongbirdKey>().cloned();
+    let shards = Arc::clone(&client.shard_manager);
+    tokio::spawn(async move {
+        stop_requested().await;
+        info!("shutting down");
+        // Leave every voice channel first: a bot that just exits stays shown
+        // in them, silent, until Discord times its session out.
+        if let Some(songbird) = songbird {
+            let calls: Vec<GuildId> = songbird
+                .iter()
+                .map(|(guild_id, _)| GuildId::new(guild_id.0.get()))
+                .collect();
+            for guild_id in calls {
+                let _ = actions::leave(&songbird, guild_id).await;
+            }
+            // The leave goes out over the gateway, which closes next.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        shards.shutdown_all().await;
+    });
+
     info!("starting bot");
     match client.start().await {
         Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => Err(anyhow::anyhow!(
@@ -2067,6 +2088,16 @@ async fn main() -> anyhow::Result<()> {
              (Bot, Privileged Gateway Intents), or set ENABLE_TEXT_REQUESTS=false."
         )),
         result => Ok(result?),
+    }
+}
+
+/// Docker and systemd stop the bot with SIGTERM; Ctrl+C works when run by hand.
+async fn stop_requested() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("SIGTERM handler");
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
     }
 }
 
