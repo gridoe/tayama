@@ -515,7 +515,7 @@ pub async fn set_volume(guild_id: GuildId, volume: f32) -> Result<f32, String> {
     if let Some(handle) = state.current.lock().await.clone() {
         handle
             .set_volume(volume)
-            .map_err(|err| format!("could not set volume: {err}"))?;
+            .map_err(|err| crate::actions::failure("set volume", err))?;
     }
     Ok(volume)
 }
@@ -526,7 +526,7 @@ pub async fn toggle_autoplay(guild_id: GuildId) -> Result<bool, String> {
     let enabled = !settings::autoplay(guild_id).await;
     settings::set_autoplay(guild_id, enabled)
         .await
-        .map_err(|err| format!("could not save autoplay: {err}"))?;
+        .map_err(|err| crate::actions::failure("save autoplay", err))?;
     Ok(enabled)
 }
 
@@ -612,17 +612,17 @@ pub async fn toggle_loop(guild_id: GuildId) -> Result<bool, String> {
     let info = handle
         .get_info()
         .await
-        .map_err(|err| format!("could not read the track state: {err}"))?;
+        .map_err(|err| crate::actions::failure("read the track state", err))?;
     let looping = info.loops != LoopState::default();
     if looping {
         handle
             .disable_loop()
-            .map_err(|err| format!("could not disable loop: {err}"))?;
+            .map_err(|err| crate::actions::failure("disable loop", err))?;
         Ok(false)
     } else {
         handle
             .enable_loop()
-            .map_err(|err| format!("could not enable loop: {err}"))?;
+            .map_err(|err| crate::actions::failure("enable loop", err))?;
         Ok(true)
     }
 }
@@ -738,7 +738,7 @@ struct Prepared {
 
 /// Turn a queued entry into playable audio. For YouTube the title, artist and
 /// duration arrive with the resolved metadata.
-async fn build_input(track: &Queued) -> Result<Prepared, String> {
+async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
     match &track.source {
         Source::File(path) => Ok(Prepared {
             input: Input::from(FileInput::new(path.clone())),
@@ -763,7 +763,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
             // it costs no time. Without it the panel falls back to the video's
             // own thumbnail.
             let (resolved, cover) = tokio::join!(resolve::resolve(video_id), cover_for(video_id));
-            let resolved = resolved.map_err(|err| format!("resolve {video_id}: {err}"))?;
+            let resolved = resolved.map_err(|err| err.context(format!("resolve {video_id}")))?;
             let stream = proxy::Proxy::start(
                 resolved.url.clone(),
                 resolved.mime.clone(),
@@ -771,7 +771,7 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
                 Some(video_id.clone()),
             )
             .await
-            .map_err(|err| format!("stream proxy: {err}"))?;
+            .map_err(|err| err.context("stream proxy"))?;
             info!(
                 %video_id,
                 bytes = stream.length(),
@@ -929,6 +929,9 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             }
             Err(err) => {
                 warn!(%guild_id, source = ?track.source, error = %err, "skipping unplayable track");
+                // Say why on the panel, so a track does not just vanish.
+                let reason = resolve::refusal(&err).unwrap_or_else(|| "it couldn't be loaded".to_owned());
+                panel::flash(guild_id, format!("Skipped {} · {reason}", track.title));
             }
         }
     }

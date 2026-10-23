@@ -637,7 +637,7 @@ pub async fn teardown(
 
     settings::clear_setup(guild_id)
         .await
-        .map_err(|err| format!("could not clear the settings: {err}"))?;
+        .map_err(|err| crate::actions::failure("clear the settings", err))?;
 
     Ok(match (existing.is_some(), deleted) {
         (true, Some(name)) => format!("Panel removed and #{name} deleted."),
@@ -708,7 +708,7 @@ pub async fn setup(
             match channel_kind(ctx, guild_id, id) {
                 Some(ChannelType::Text) => {}
                 Some(_) => return Err("Pick a text channel.".to_owned()),
-                None => return Err("I cannot see that channel.".to_owned()),
+                None => return Err("I can't see that channel.".to_owned()),
             }
             (id, false)
         }
@@ -753,7 +753,7 @@ pub async fn setup(
                         .allowed_mentions(CreateAllowedMentions::new()),
                 )
                 .await
-                .map_err(|err| format!("could not post the panel: {err}"))?;
+                .map_err(|err| crate::actions::failure("post the panel", err))?;
             let _ = message.pin(&ctx.http).await;
             (message, Some(payload))
         }
@@ -761,7 +761,7 @@ pub async fn setup(
 
     settings::set_setup(guild_id, channel_id, message.id)
         .await
-        .map_err(|err| format!("could not save the setup: {err}"))?;
+        .map_err(|err| crate::actions::failure("save the setup", err))?;
     let panel = register(guild_id, channel_id, message.id);
     if let Some((embed_key, components_key)) = payload {
         let mut inner = panel.inner.lock().await;
@@ -832,7 +832,7 @@ async fn create_managed_channel(
     let channel = guild_id
         .create_channel(&ctx.http, builder)
         .await
-        .map_err(|err| format!("could not create the channel: {err}"))?;
+        .map_err(|err| crate::actions::failure("create the channel", err))?;
     info!(%guild_id, channel = %channel.id, "created the managed music channel");
     Ok(channel.id)
 }
@@ -1316,7 +1316,7 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
     match action {
         Action::Prev => match queue::back(guild_id).await {
             Some(title) => Ok(format!("Playing previous · {title}")),
-            None => Err("There is nothing to go back to.".to_owned()),
+            None => Err("There is no previous track.".to_owned()),
         },
         Action::Toggle => {
             let snapshot = queue::snapshot(guild_id).await;

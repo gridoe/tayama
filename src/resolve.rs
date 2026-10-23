@@ -43,6 +43,39 @@ pub struct Resolved {
     pub wide: Option<bool>,
 }
 
+/// The player said no, with a reason meant for people ("Video unavailable",
+/// "This video is not available in your country"). Unlike a network or parse
+/// failure, that reason is worth showing.
+#[derive(Debug)]
+pub struct Refused {
+    pub video_id: String,
+    pub status: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "player refused {}: {} {}", self.video_id, self.status, self.reason)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The refusal's reason in words a listener understands, if the error is one.
+pub fn refusal(err: &anyhow::Error) -> Option<String> {
+    let refused = err.downcast_ref::<Refused>()?;
+    let reason = refused.reason.trim();
+    Some(if reason.contains("not a bot") {
+        // YouTube's bot check speaks to a person who could sign in; here
+        // nobody can, so say what it means.
+        "YouTube is refusing the bot right now".to_owned()
+    } else if reason.is_empty() {
+        "it can't be played".to_owned()
+    } else {
+        reason.trim_end_matches('.').to_owned()
+    })
+}
+
 pub fn client() -> Result<Client> {
     Ok(CLIENT.clone())
 }
@@ -75,7 +108,12 @@ pub async fn resolve(video_id: &str) -> Result<Resolved> {
             .pointer("/playabilityStatus/reason")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        bail!("player refused {video_id}: {status} {reason}");
+        return Err(Refused {
+            video_id: video_id.to_owned(),
+            status: status.to_owned(),
+            reason: reason.to_owned(),
+        }
+        .into());
     }
 
     bail!("player refused {video_id}")
@@ -265,5 +303,30 @@ mod tests {
         assert_eq!(super::wide(&formats(&[(320, 240), (640, 480)])), Some(false));
         assert_eq!(super::wide(&formats(&[(1080, 1080)])), Some(false));
         assert_eq!(super::wide(&formats(&[])), None);
+    }
+
+    #[test]
+    fn refusals_keep_a_reason_people_can_read() {
+        let refused = |reason: &str| -> anyhow::Error {
+            super::Refused {
+                video_id: "id".to_owned(),
+                status: "UNPLAYABLE".to_owned(),
+                reason: reason.to_owned(),
+            }
+            .into()
+        };
+        assert_eq!(
+            super::refusal(&refused("Video unavailable.")).as_deref(),
+            Some("Video unavailable")
+        );
+        // The queue wraps the error in context; the reason must survive it.
+        let wrapped = refused("This video is private").context("resolve id");
+        assert_eq!(super::refusal(&wrapped).as_deref(), Some("This video is private"));
+        assert_eq!(
+            super::refusal(&refused("Sign in to confirm you're not a bot")).as_deref(),
+            Some("YouTube is refusing the bot right now")
+        );
+        assert_eq!(super::refusal(&refused("")).as_deref(), Some("it can't be played"));
+        assert_eq!(super::refusal(&anyhow::anyhow!("timed out")), None);
     }
 }

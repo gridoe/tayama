@@ -250,7 +250,7 @@ pub async fn save(
     let mut state = STATE.lock().await;
     let mut store = state.get_or_insert_with(load).clone();
     let outcome = upsert(&mut store, guild_id, name, tracks)?;
-    save_store(&store).map_err(|err| format!("could not save the playlist: {err}"))?;
+    save_store(&store).map_err(|err| crate::actions::failure("save the playlist", err))?;
     *state = Some(store);
     Ok(outcome)
 }
@@ -264,7 +264,7 @@ pub async fn add(
     let mut state = STATE.lock().await;
     let mut store = state.get_or_insert_with(load).clone();
     let outcome = append(&mut store, guild_id, name, tracks)?;
-    save_store(&store).map_err(|err| format!("could not save the playlist: {err}"))?;
+    save_store(&store).map_err(|err| crate::actions::failure("save the playlist", err))?;
     *state = Some(store);
     Ok(outcome)
 }
@@ -286,7 +286,7 @@ pub async fn delete(guild_id: GuildId, name: &str) -> Result<bool, String> {
     let mut store = state.get_or_insert_with(load).clone();
     let removed = remove(&mut store, guild_id, name);
     if removed {
-        save_store(&store).map_err(|err| format!("could not delete the playlist: {err}"))?;
+        save_store(&store).map_err(|err| crate::actions::failure("delete the playlist", err))?;
         *state = Some(store);
     }
     Ok(removed)

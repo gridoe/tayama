@@ -255,7 +255,6 @@ impl EventHandler for Handler {
                 &ctx,
                 guild_id,
                 channel_id,
-                false,
                 "That request is too long.",
             )
             .await;
@@ -275,7 +274,7 @@ impl EventHandler for Handler {
             if audio {
                 remove_message(&ctx, &message).await;
             }
-            feedback(&ctx, guild_id, channel_id, false, "Slow down a moment.").await;
+            feedback(&ctx, guild_id, channel_id, "Slow down a moment.").await;
             return;
         }
 
@@ -313,7 +312,7 @@ impl EventHandler for Handler {
                 is_admin,
             )
         {
-            feedback(&ctx, guild_id, channel_id, false, "Only the DJ can do that.").await;
+            feedback(&ctx, guild_id, channel_id, "Only the DJ can do that.").await;
             return;
         }
 
@@ -325,7 +324,7 @@ impl EventHandler for Handler {
             Some(Control::NowPlaying) => short_now_playing(guild_id).await,
             Some(Control::Queue) => Ok(short_queue(guild_id).await),
             Some(Control::Loop) => queue::toggle_loop(guild_id).await.map(|looping| {
-                if looping { "Loop on" } else { "Loop off" }.to_owned()
+                if looping { "Repeat on" } else { "Repeat off" }.to_owned()
             }),
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
             Some(Control::JumpSongs) => change_jump_mode(guild_id, None).await,
@@ -334,13 +333,13 @@ impl EventHandler for Handler {
             Some(Control::Move(from, to)) => actions::move_track(guild_id, from, to).await,
             Some(Control::SkipTo(position)) => match songbird::get(&ctx).await {
                 Some(manager) => actions::skip_to(&manager, guild_id, position).await,
-                None => Err("Voice subsystem is not ready.".to_owned()),
+                None => Err("Still starting up. Try again in a moment.".to_owned()),
             },
             None => match songbird::get(&ctx).await {
                 Some(songbird) => {
                     actions::request(&ctx, &songbird, guild_id, by, &content).await
                 }
-                None => Err("Voice subsystem is not ready.".to_owned()),
+                None => Err("Still starting up. Try again in a moment.".to_owned()),
             },
         };
 
@@ -564,7 +563,6 @@ async fn feedback(
     ctx: &Context,
     guild_id: GuildId,
     channel_id: ChannelId,
-    ok: bool,
     text: impl Into<String>,
 ) {
     let text = text.into();
@@ -572,7 +570,6 @@ async fn feedback(
         panel::flash(guild_id, text);
         panel::refresh_now(guild_id).await;
     } else {
-        let text = if ok { text } else { format!("⚠️ {text}") };
         notify(ctx, channel_id, text, 10).await;
     }
 }
@@ -587,10 +584,8 @@ async fn report(
     channel_id: ChannelId,
     result: Result<String, String>,
 ) {
-    match result {
-        Ok(text) => feedback(ctx, guild_id, channel_id, true, text).await,
-        Err(err) => feedback(ctx, guild_id, channel_id, false, err).await,
-    }
+    let (Ok(text) | Err(text)) = result;
+    feedback(ctx, guild_id, channel_id, text).await;
 }
 
 /// Queue every audio file attached to a managed-channel message.
@@ -601,7 +596,7 @@ async fn queue_attachments(
     by: RequestedBy,
 ) -> Result<String, String> {
     let Some(songbird) = songbird::get(ctx).await else {
-        return Err("Voice subsystem is not ready.".to_owned());
+        return Err("Still starting up. Try again in a moment.".to_owned());
     };
     let mut added = 0usize;
     let mut last = String::new();
@@ -688,7 +683,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     if is_control_command(&command.data.name)
         && !permissions::is_dj_member(command.member.as_deref(), settings::dj_enforced(guild_id).await)
     {
-        respond(ctx, &command, "⚠️ Only the DJ can do that.").await;
+        respond(ctx, &command, "Only the DJ can do that.").await;
         return;
     }
 
@@ -699,7 +694,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     }
 
     let Some(songbird) = songbird::get(ctx).await else {
-        respond(ctx, &command, "⚠️ Voice subsystem is not ready.").await;
+        respond(ctx, &command, "Still starting up. Try again in a moment.").await;
         return;
     };
     let user_id = command
@@ -710,7 +705,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     let result = match command.data.name.as_str() {
         "join" => actions::join_voice(ctx, &songbird, guild_id, user_id)
             .await
-            .map(|channel| format!("Joined <#{channel}>.")),
+            .map(|channel| format!("Joined <#{channel}>")),
         "stay" => stay_command(ctx, &command, &songbird, guild_id, user_id).await,
         "djrole" => set_dj_role_command(guild_id, role_named(&command, "role")).await,
         "djmode" => djmode_command(guild_id, boolean_named(&command, "enabled")).await,
@@ -718,7 +713,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             let _ = settings::set_stay_channel(guild_id, None).await;
             let result = actions::leave(&songbird, guild_id).await;
             queue::forget(guild_id);
-            result.map(|()| "Left the voice channel.".to_owned())
+            result.map(|()| "Left the voice channel".to_owned())
         }
         "play" => {
             let raw = string_named(&command, "source").unwrap_or_default();
@@ -772,7 +767,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
                 .unwrap_or(100)
                 .clamp(0, 200);
             match queue::set_volume(guild_id, percent as f32 / 100.0).await {
-                Ok(volume) => Ok(format!("Volume set to {:.0}%.", volume * 100.0)),
+                Ok(volume) => Ok(format!("Volume set to {:.0}%", volume * 100.0)),
                 Err(err) => Err(err),
             }
         }
@@ -780,7 +775,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "shuffle" => actions::shuffle(guild_id).await,
         "jumpsongs" => change_jump_mode(guild_id, boolean_named(&command, "enabled")).await,
         "back" => match queue::back(guild_id).await {
-            Some(title) => Ok(format!("⏮️ Playing previous: **{title}**")),
+            Some(title) => Ok(format!("Playing previous · {title}")),
             None => Err("There is no previous track.".to_owned()),
         },
         "clear" => actions::clear(guild_id).await,
@@ -810,7 +805,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
                 respond(ctx, &command, message).await;
             }
         }
-        Err(message) => respond(ctx, &command, format!("⚠️ {message}")).await,
+        Err(message) => respond(ctx, &command, message).await,
     }
 
     panel::refresh_now(guild_id).await;
@@ -835,7 +830,7 @@ async fn short_queue(guild_id: GuildId) -> String {
     match snapshot.queue_len {
         0 => "The queue is empty.".to_owned(),
         1 => "1 track queued.".to_owned(),
-        count => format!("{count} tracks queued."),
+        count => format!("{count} tracks queued"),
     }
 }
 
@@ -851,7 +846,7 @@ async fn change_jump_mode(
     };
     settings::set_jump_skips(guild_id, enabled)
         .await
-        .map_err(|err| format!("could not save that setting: {err}"))?;
+        .map_err(|err| crate::actions::failure("save that setting", err))?;
     Ok(if enabled {
         "Jumps skip the tracks in between.".to_owned()
     } else {
@@ -860,7 +855,7 @@ async fn change_jump_mode(
 }
 
 fn setting_error(err: anyhow::Error) -> String {
-    format!("could not save that setting: {err}")
+    crate::actions::failure("save that setting", err)
 }
 
 /// `/djrole`: remember the role and turn enforcement on, or forget both.
@@ -928,7 +923,7 @@ async fn stay_command(
     if !enabled {
         settings::set_stay_channel(guild_id, None)
             .await
-            .map_err(|err| format!("could not save that setting: {err}"))?;
+            .map_err(|err| crate::actions::failure("save that setting", err))?;
         return Ok("Stay off; leaving again when the channel empties.".to_owned());
     }
 
@@ -938,8 +933,8 @@ async fn stay_command(
     };
     settings::set_stay_channel(guild_id, Some(channel))
         .await
-        .map_err(|err| format!("could not save that setting: {err}"))?;
-    Ok(format!("Staying in <#{}>.", channel.get()))
+        .map_err(|err| crate::actions::failure("save that setting", err))?;
+    Ok(format!("Staying in <#{}>", channel.get()))
 }
 
 fn bot_channel(ctx: &Context, guild_id: GuildId) -> Option<ChannelId> {
@@ -1200,7 +1195,7 @@ async fn open_search_from_text(
 ) {
     let query = query.trim();
     if query.is_empty() {
-        feedback(ctx, guild_id, channel_id, false, "Type `!song name` to search.").await;
+        feedback(ctx, guild_id, channel_id, "Type `!song name` to search.").await;
         return;
     }
 
@@ -1212,8 +1207,7 @@ async fn open_search_from_text(
                 ctx,
                 guild_id,
                 channel_id,
-                false,
-                format!("search failed: {err}"),
+                actions::search_down(err),
             )
             .await;
             return;
@@ -1224,7 +1218,6 @@ async fn open_search_from_text(
             ctx,
             guild_id,
             channel_id,
-            false,
             format!("No results for “{query}”."),
         )
         .await;
@@ -1275,7 +1268,7 @@ async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: G
     let query = string_named(command, "query").unwrap_or_default();
     let query = query.trim().to_owned();
     if query.is_empty() {
-        respond(ctx, command, "⚠️ Usage: /search <words>").await;
+        respond(ctx, command, "Usage: /search <words>").await;
         return;
     }
 
@@ -1283,12 +1276,12 @@ async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: G
         Ok(hits) => hits,
         Err(err) => {
             warn!(%query, error = %err, "search failed");
-            respond(ctx, command, format!("⚠️ search failed: {err}")).await;
+            respond(ctx, command, actions::search_down(err)).await;
             return;
         }
     };
     if hits.is_empty() {
-        respond(ctx, command, format!("⚠️ No results for “{query}”.")).await;
+        respond(ctx, command, format!("No results for “{query}”.")).await;
         return;
     }
 
@@ -1483,7 +1476,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
             ephemeral,
             channel_id,
             message_id,
-            "Voice subsystem is not ready.",
+            "Still starting up. Try again in a moment.",
         )
         .await;
         return;
@@ -1546,7 +1539,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
                 ephemeral,
                 channel_id,
                 message_id,
-                format!("⚠️ {text}"),
+                text,
             )
             .await;
         }
@@ -1574,7 +1567,7 @@ async fn setup_command(
     }
     if !text_requests_enabled() {
         return Err(
-            "Text requests are disabled (ENABLE_TEXT_REQUESTS), so the panel could not accept messages."
+            "Text requests are disabled (ENABLE_TEXT_REQUESTS), so the panel couldn't accept messages."
                 .to_owned(),
         );
     }
@@ -1618,7 +1611,7 @@ async fn set_request_channel(
 
     settings::set_request_channel(guild_id, channel)
         .await
-        .map_err(|err| format!("could not save the setting: {err}"))?;
+        .map_err(|err| crate::actions::failure("save the setting", err))?;
 
     Ok(match channel {
         Some(channel_id) => format!("Plain messages in <#{channel_id}> are now queued as songs."),

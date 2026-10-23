@@ -13,6 +13,19 @@ use crate::playlists::SavedTrack;
 use crate::queue::{self, Queued, RequestedBy};
 use crate::{panel, resolve, search, spotify};
 
+/// What a user sees when something underneath fails: a plain sentence. The
+/// error itself goes to the log, not into the channel.
+pub fn failure(what: &str, err: impl std::fmt::Display) -> String {
+    warn!(%err, "couldn't {what}");
+    format!("Couldn't {what}.")
+}
+
+/// The search service did not answer; same treatment as [`failure`].
+pub fn search_down(err: impl std::fmt::Display) -> String {
+    warn!(%err, "search failed");
+    "Search isn't responding. Try again in a moment.".to_owned()
+}
+
 pub async fn join_voice(
     ctx: &Context,
     songbird: &Arc<Songbird>,
@@ -35,7 +48,7 @@ pub async fn join_voice(
     songbird
         .join(guild_id, channel_id)
         .await
-        .map_err(|err| format!("could not join <#{channel_id}>: {err}"))?;
+        .map_err(|err| failure(&format!("join <#{channel_id}>"), err))?;
     Ok(channel_id)
 }
 
@@ -58,7 +71,7 @@ pub async fn leave(songbird: &Arc<Songbird>, guild_id: GuildId) -> Result<(), St
     let left = songbird
         .remove(guild_id)
         .await
-        .map_err(|err| format!("could not leave: {err}"));
+        .map_err(|err| failure("leave", err));
     panel::drop_floating(guild_id).await;
     left
 }
@@ -151,7 +164,7 @@ async fn spotify_request(kind: spotify::Kind, id: &str) -> Result<ResolvedReques
         }
     }
     if tracks.is_empty() {
-        return Err("Could not find that Spotify link on YouTube Music.".to_owned());
+        return Err("Couldn't find that Spotify link on YouTube Music.".to_owned());
     }
 
     let label = if kind == spotify::Kind::Track && tracks.len() == 1 {
@@ -214,9 +227,10 @@ fn song_source(hit: search::SongHit) -> ResolvedSource {
 async fn resolve_video(video_id: &str) -> Result<ResolvedSource, String> {
     // Resolving now gives the queue a real title instead of an id, and catches
     // videos the player refuses before they reach the queue.
-    let resolved = resolve::resolve(video_id)
-        .await
-        .map_err(|err| format!("could not resolve that video: {err}"))?;
+    let resolved = resolve::resolve(video_id).await.map_err(|err| match resolve::refusal(&err) {
+        Some(reason) => format!("Can't play that track: {reason}."),
+        None => failure("play that track", err),
+    })?;
     Ok(ResolvedSource {
         source: queue::Source::Youtube(video_id.to_owned()),
         title: resolved.title,
@@ -245,7 +259,7 @@ async fn resolve_one(raw: &str) -> Result<ResolvedSource, String> {
 
     let hits = search::search_songs(raw, 1)
         .await
-        .map_err(|err| format!("search failed: {err}"))?;
+        .map_err(search_down)?;
     let Some(hit) = hits.into_iter().next() else {
         return Err(format!("No results for “{raw}”."));
     };
@@ -444,7 +458,7 @@ pub async fn skip(guild_id: GuildId) -> Result<String, String> {
             if let Err(err) = stopped {
                 warn!(%guild_id, error = %err, "skip: the track had already stopped");
             }
-            Ok("Skipped.".to_owned())
+            Ok("Skipped".to_owned())
         }
         None => Err("Nothing is playing.".to_owned()),
     }
@@ -500,7 +514,7 @@ pub async fn stop(guild_id: GuildId) -> Result<String, String> {
     }
     queue::drop_proxy(guild_id).await;
     queue::reset_current(guild_id).await;
-    Ok("Stopped and cleared the queue.".to_owned())
+    Ok("Stopped and cleared the queue".to_owned())
 }
 
 pub async fn pause(guild_id: GuildId) -> Result<String, String> {
@@ -619,8 +633,8 @@ pub async fn queue_summary(guild_id: GuildId) -> String {
 
 pub async fn toggle_loop(guild_id: GuildId) -> Result<String, String> {
     match queue::toggle_loop(guild_id).await {
-        Ok(true) => Ok("🔂 Looping the current track.".to_owned()),
-        Ok(false) => Ok("➡️ Loop disabled.".to_owned()),
+        Ok(true) => Ok("Repeat on".to_owned()),
+        Ok(false) => Ok("Repeat off".to_owned()),
         Err(err) => Err(err),
     }
 }
@@ -630,13 +644,13 @@ pub async fn shuffle(guild_id: GuildId) -> Result<String, String> {
     if count < 2 {
         Err("The queue is too short to shuffle.".to_owned())
     } else {
-        Ok(format!("Shuffled {count} queued tracks."))
+        Ok(format!("Shuffled {count} queued tracks"))
     }
 }
 
 pub async fn clear(guild_id: GuildId) -> Result<String, String> {
     let removed = queue::clear(guild_id).await;
-    Ok(format!("Cleared {removed} queued tracks."))
+    Ok(format!("Cleared {removed} queued tracks"))
 }
 
 #[cfg(test)]

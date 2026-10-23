@@ -51,14 +51,14 @@ pub fn clean_on_start() {
 pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, String> {
     let dir = dir();
     std::fs::create_dir_all(&dir)
-        .map_err(|err| format!("cannot create the attachment directory: {err}"))?;
+        .map_err(|err| crate::actions::failure("create the attachment directory", err))?;
     sweep(&dir);
 
     let mut response = CLIENT
         .get(url)
         .send()
         .await
-        .map_err(|err| format!("could not download the file: {err}"))?;
+        .map_err(|err| crate::actions::failure("download the file", err))?;
     if !response.status().is_success() {
         return Err(format!(
             "Discord refused the file (HTTP {}).",
@@ -77,7 +77,7 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
     let path = dir.join(format!("{id}-{name}"));
     let mut file = tokio::fs::File::create(&part)
         .await
-        .map_err(|err| format!("could not save the file: {err}"))?;
+        .map_err(|err| crate::actions::failure("save the file", err))?;
     let mut written = 0_u64;
     loop {
         let chunk = match response.chunk().await {
@@ -85,7 +85,7 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
             Err(err) => {
                 drop(file);
                 let _ = tokio::fs::remove_file(&part).await;
-                return Err(format!("could not read the file: {err}"));
+                return Err(crate::actions::failure("read the file", err));
             }
         };
         let Some(chunk) = chunk else { break };
@@ -98,13 +98,13 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
         if let Err(err) = file.write_all(&chunk).await {
             drop(file);
             let _ = tokio::fs::remove_file(&part).await;
-            return Err(format!("could not save the file: {err}"));
+            return Err(crate::actions::failure("save the file", err));
         }
     }
     if let Err(err) = file.flush().await {
         drop(file);
         let _ = tokio::fs::remove_file(&part).await;
-        return Err(format!("could not save the file: {err}"));
+        return Err(crate::actions::failure("save the file", err));
     }
     drop(file);
 
@@ -114,7 +114,7 @@ pub async fn download(id: u64, url: &str, filename: &str) -> Result<PathBuf, Str
     }
     if let Err(err) = tokio::fs::rename(&part, &path).await {
         let _ = tokio::fs::remove_file(&part).await;
-        return Err(format!("could not save the file: {err}"));
+        return Err(crate::actions::failure("save the file", err));
     }
     Ok(path)
 }
