@@ -209,7 +209,8 @@ panel):
       reads Now Playing, Paused or Loading.
 - [ ] The bar line shows elapsed time on the left and the track's length on the
       right. "Requested by" sits under it.
-- [ ] Up Next shows three tracks with their artists, then "and N more".
+- [ ] Up Next shows three tracks, one line each (`Title - Artist · 2:31`), then
+      "and N more".
 - [ ] The jump menu is absent with one queued track and works once a second track
       is queued.
 - [ ] Click the jump menu right after a track change: it plays the track named in

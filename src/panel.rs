@@ -1129,30 +1129,29 @@ fn up_next_name(queue_len: usize) -> String {
     }
 }
 
-/// Two lines per track, title over a quiet artist and length, Apple-list style.
+/// One line per track: `Baba Yaga - Light · 2:31`.
 fn up_next(view: &View) -> String {
     let mut lines = Vec::new();
     for item in view.queue.iter().take(UP_NEXT_SHOWN) {
-        lines.push(truncate(&item.title, 60));
-        let detail: Vec<String> = item
+        let mut line = truncate(&item.title, 50);
+        if let Some(artist) = item
             .artist
             .as_deref()
             .map(str::trim)
             .filter(|artist| !artist.is_empty())
-            .map(|artist| truncate(artist, 40))
-            .into_iter()
-            .chain(item.duration.map(queue::format_clock))
-            .collect();
-        if !detail.is_empty() {
-            lines.push(format!("-# {}", detail.join(" · ")));
+        {
+            line.push_str(&format!(" - {}", truncate(artist, 30)));
         }
+        if let Some(duration) = item.duration {
+            line.push_str(&format!(" · {}", queue::format_clock(duration)));
+        }
+        lines.push(line);
     }
     if view.queue_len > UP_NEXT_SHOWN {
         lines.push(format!("-# and {} more", view.queue_len - UP_NEXT_SHOWN));
     }
     lines.join("\n")
 }
-
 
 fn components(view: &View) -> Vec<CreateActionRow> {
     let idle = view.current.is_none();
@@ -1564,9 +1563,9 @@ mod tests {
         let field = &embed["fields"][0];
         assert_eq!(field["name"], "Up Next · 8");
         let value = field["value"].as_str().expect("field value");
-        // Three tracks of two lines each, then the rest in one line.
-        assert_eq!(value.lines().count(), 7);
-        assert!(value.starts_with("Track 0\n-# Artist · 2:00\n"));
+        // Three tracks, one line each, then the rest.
+        assert_eq!(value.lines().count(), 4);
+        assert!(value.starts_with("Track 0 - Artist · 2:00\nTrack 1 - Artist · 2:00\n"));
         assert!(value.ends_with("-# and 5 more"));
         // A queue worth jumping into gets its own menu.
         let rows = rows_json(&view);
