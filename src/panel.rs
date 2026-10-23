@@ -127,8 +127,7 @@ struct Edits {
 }
 
 impl Edits {
-    /// Record an edit if the window has room; the ticker retries otherwise.
-    fn allow(&mut self, now: Instant) -> bool {
+    fn forget_old(&mut self, now: Instant) {
         while self
             .times
             .front()
@@ -136,11 +135,26 @@ impl Edits {
         {
             self.times.pop_front();
         }
-        if self.times.len() >= EDIT_LIMIT {
+    }
+
+    /// Record an edit if the window holds fewer than `limit`; the ticker
+    /// retries otherwise.
+    fn allow(&mut self, now: Instant, limit: usize) -> bool {
+        self.forget_old(now);
+        if self.times.len() >= limit {
             return false;
         }
         self.times.push_back(now);
         true
+    }
+
+    /// How long until the window has room for one more of `limit`.
+    fn free_in(&mut self, now: Instant, limit: usize) -> Duration {
+        self.forget_old(now);
+        match self.times.len().checked_sub(limit) {
+            Some(index) => (self.times[index] + EDIT_WINDOW).saturating_duration_since(now),
+            None => Duration::ZERO,
+        }
     }
 }
 
@@ -265,14 +279,33 @@ async fn refresh_inner(guild_id: GuildId, force: bool) {
 async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
     let Some(http) = http() else { return };
 
-    let mut inner = panel.inner.lock().await;
+    // The reconciler never queues behind an action's edit: it skips the tick,
+    // so one guild's wait cannot hold up every other panel.
+    let mut inner = if force {
+        panel.inner.lock().await
+    } else {
+        match panel.inner.try_lock() {
+            Ok(inner) => inner,
+            Err(_) => return,
+        }
+    };
     if inner.broken {
         return;
     }
-    let now = Instant::now();
-    let elapsed = now.saturating_duration_since(inner.last_edit);
+    let elapsed = Instant::now().saturating_duration_since(inner.last_edit);
     if !force && elapsed < MIN_EDIT_GAP {
         return;
+    }
+    // An action (a track change, a button) waits for the floor and for a free
+    // edit instead of being dropped, and renders after waiting, so what it
+    // sends is current.
+    if force {
+        let wait = FORCE_GAP
+            .saturating_sub(elapsed)
+            .max(inner.edits.free_in(Instant::now(), EDIT_LIMIT));
+        if !wait.is_zero() {
+            tokio::time::sleep(wait.min(EDIT_WINDOW)).await;
+        }
     }
 
     let (embed, components) = render(&view(guild_id).await, panel.kind);
@@ -283,11 +316,11 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
     if !embed_changed && !components_changed {
         return;
     }
-    if !inner.edits.allow(now) {
+    // Progress ticks leave the last edit of the window to actions, so a
+    // track change is never stuck behind the clock.
+    let limit = if force { EDIT_LIMIT } else { EDIT_LIMIT - 1 };
+    if !inner.edits.allow(Instant::now(), limit) {
         return;
-    }
-    if force && elapsed < FORCE_GAP {
-        tokio::time::sleep(FORCE_GAP - elapsed).await;
     }
 
     // Send only the half that changed: progress ticks update the embed while
@@ -1463,11 +1496,26 @@ mod tests {
         let mut edits = Edits::default();
         let start = Instant::now();
         for _ in 0..EDIT_LIMIT {
-            assert!(edits.allow(start));
+            assert!(edits.allow(start, EDIT_LIMIT));
         }
-        assert!(!edits.allow(start));
+        assert!(!edits.allow(start, EDIT_LIMIT));
         // The oldest edit leaves the window, so one more slot opens up.
-        assert!(edits.allow(start + EDIT_WINDOW));
+        assert!(edits.allow(start + EDIT_WINDOW, EDIT_LIMIT));
+    }
+
+    #[test]
+    fn progress_ticks_leave_room_for_a_track_change() {
+        let mut edits = Edits::default();
+        let start = Instant::now();
+        for _ in 0..EDIT_LIMIT - 1 {
+            assert!(edits.allow(start, EDIT_LIMIT - 1));
+        }
+        assert!(!edits.allow(start, EDIT_LIMIT - 1), "the clock stops at its share");
+        assert_eq!(edits.free_in(start, EDIT_LIMIT), Duration::ZERO);
+        assert!(edits.allow(start, EDIT_LIMIT), "the action gets the reserved edit");
+        // Full now: the next action learns how long to wait, not just "no".
+        let later = start + Duration::from_secs(1);
+        assert_eq!(edits.free_in(later, EDIT_LIMIT), EDIT_WINDOW - Duration::from_secs(1));
     }
 
     #[test]
