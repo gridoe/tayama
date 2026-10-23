@@ -1,8 +1,9 @@
 //! YouTube Music stream resolution through the VISIONOS `player` endpoint.
 //!
-//! This is the approach refryt proved out: ask YouTube's own API as the
-//! VISIONOS client and it answers with direct stream URLs — no signature
-//! cipher, no `n` challenge, no PO token, and no process to spawn.
+//! This is the approach from `ytmusic-rs`, as used in refryt: ask
+//! YouTube's own API as the VISIONOS client and it answers with direct stream
+//! URLs — no signature cipher, no `n` challenge, no PO token, and no process
+//! to spawn.
 //!
 //! The returned URLs are throttled when fetched in a single unranged GET, so
 //! they must be served through `proxy.rs`, which reads them in ranges.

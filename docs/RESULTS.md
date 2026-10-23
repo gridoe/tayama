@@ -1,8 +1,7 @@
-# Rust voice PoC — results
+# Measurements
 
-> Historical results from the proof-of-concept phase. The bot is now **Tayama**;
-> the crate, binary and environment variables were renamed from `beatpoc`/`POC_*`
-> to `tayama`/`TAYAMA_*`. The numbers below are unchanged.
+Numbers from the Pi Tayama runs on. M1–M3 are the first build, before search,
+the panel and the rest existed; M4 is the dependency and allocation slimming.
 
 Measurements taken on the Orange Pi 3 LTS (`raspberrypi.local`, 4× Cortex-A53 @1.8 GHz,
 1.9 GB RAM, Ubuntu 22.04, glibc 2.35).
@@ -23,11 +22,12 @@ Measured 2026-10-20 ~23:05 EEST, idle (nobody playing).
 | `lavalink` (Java) | 204 MB | 0.12 % |
 | **total** | **235 MB** | ~0.13 % |
 
-## The PoC
+## The first build
 
 - `serenity 0.12.5` (gateway) + `songbird 0.6.1` (voice, DAVE via `davey`).
 - libopus vendored through `opus2/bundled` — no system libopus, no ffmpeg, no Java, no Node.
-- YouTube Music resolved through the **VISIONOS `player`** endpoint (refryt's approach):
+- YouTube Music resolved through the **VISIONOS `player`** endpoint (the approach from
+  `ytmusic-rs`, as used in refryt):
   one HTTPS request, direct stream URLs, no cipher/`n`/PO-token work.
 - Those URLs are throttled in a single GET, so they are re-served by a **local range
   proxy** that reads upstream in 1 MiB ranges.
@@ -167,7 +167,7 @@ What changed:
 - The saving is real and large: **~215 MB** freed, which the Pi needs — it was
   running 545 MB into swap with the old stack.
 
-## Known gaps before this is a real bot
+## Known gaps after M3
 
 | Gap | Impact |
 |---|---|
@@ -175,14 +175,14 @@ What changed:
 | Proxy listeners accumulate per track | Plateaued at ~1 MB/track in testing; reclaim on `End` |
 | No re-resolve if a stream URL expires mid-track | URLs last ~6 h; irrelevant for normal tracks |
 | Single guild, single voice channel tested | Multi-guild state exists but is untested |
-| No queue persistence, no permissions, no web panel | Deliberately out of PoC scope |
+| No queue persistence, no permissions, no web panel | Out of scope for the first build |
 | `nohup` under root | Needs a proper systemd unit for production |
 
 ## Reproduce
 
 ```bash
-cd poc
 cargo test
 cargo run --example resolve_probe -- "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
-../scripts/cross-build.sh          # aarch64 build (cross or zigbuild)
+scripts/cross-build.sh            # aarch64 build (cross or zigbuild)
+scripts/run-tayama.sh 600         # a bounded run on the Pi with STATS logging
 ```

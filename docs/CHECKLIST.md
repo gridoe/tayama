@@ -1,4 +1,4 @@
-# Tayama manual test checklist
+# Manual test checklist
 
 Use this after a deploy or a cluster of changes. Tick each line; add a note when
 the result is not what the arrow says.
@@ -294,9 +294,9 @@ panel):
 - [ ] `systemctl is-active tayama` — active; `is-enabled` — enabled.
 - [ ] `journalctl -u tayama` shows `connected as Tayama`, registered commands, no
       panics or repeated warnings.
-- [ ] Idle RSS ~13 MB and CPU ~0–0.2 %; it returns near that after playback.
+- [ ] Idle RSS ~9–11 MB and CPU ~0–0.2 %; it returns near that after playback.
 - [ ] The service uses `/opt/tayama`, `/opt/tayama/tayama.env`, and the
-      `tayama` unit; the old `tamaya`/`beatpoc` paths are gone.
+      `tayama` unit.
 - [ ] `scripts/deploy.sh` completes, restarts the service, and leaves the panel in
       place.
 

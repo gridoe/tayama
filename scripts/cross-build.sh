@@ -8,7 +8,7 @@
 # Neither needs root. The Pi's glibc is 2.35, so pin that.
 set -euo pipefail
 
-cd "$(dirname "$0")/../tayama"
+cd "$(dirname "$0")/.."
 
 TARGET=aarch64-unknown-linux-gnu
 GLIBC=2.35

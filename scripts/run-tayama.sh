@@ -15,7 +15,7 @@ HOST="${TAYAMA_HOST:-root@raspberrypi.local}"
 REMOTE_DIR="${TAYAMA_REMOTE_DIR:-/opt/tayama}"
 SECONDS_TO_RUN="${1:-600}"
 ENV_FILE="${TAYAMA_ENV_FILE:-$(dirname "$0")/tayama.env}"
-BIN="$(dirname "$0")/../tayama/target/aarch64-unknown-linux-gnu/release/tayama"
+BIN="$(dirname "$0")/../target/aarch64-unknown-linux-gnu/release/tayama"
 
 [[ -f "$BIN" ]] || { echo "error: run scripts/cross-build.sh first" >&2; exit 1; }
 [[ -f "$ENV_FILE" ]] || { echo "error: missing $ENV_FILE (TAYAMA_TOKEN, TAYAMA_GUILD_ID, TAYAMA_VOICE_ID, TAYAMA_FILE)" >&2; exit 1; }
@@ -30,7 +30,7 @@ echo "==> copying binary"
 ssh "$HOST" "mkdir -p '$REMOTE_DIR'"
 scp -q "$BIN" "$HOST:$REMOTE_DIR/tayama"
 scp -q "$ENV_FILE" "$HOST:$REMOTE_DIR/tayama.env"
-scp -q "$(dirname "$0")/../tayama/assets/sample.ogg" "$HOST:$REMOTE_DIR/sample.ogg"
+scp -q "$(dirname "$0")/../assets/sample.ogg" "$HOST:$REMOTE_DIR/sample.ogg"
 ssh "$HOST" "chmod 755 '$REMOTE_DIR/tayama'; chmod 600 '$REMOTE_DIR/tayama.env'"
 
 echo "==> running for ${SECONDS_TO_RUN}s"

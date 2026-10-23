@@ -1,0 +1,199 @@
+<h1 align="center">tayama</h1>
+
+<p align="center">A small, native Discord music bot for YouTube Music.</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="Licence: GPL-3.0-or-later"></a>
+  <img src="https://img.shields.io/badge/runs%20on-Linux%20aarch64%20%7C%20x86__64-lightgrey" alt="Runs on: Linux aarch64 and x86_64">
+</p>
+
+tayama is a Discord music bot written in Rust. It is one process: no Lavalink, no Java, no Node, no ffmpeg and no yt-dlp. It talks to YouTube through the same internal API the apps use, and sends the Opus audio YouTube serves straight to Discord without re-encoding it.
+
+It was written to replace a Node.js and Lavalink stack on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
+
+- Plays YouTube and YouTube Music links, playlists and albums, Spotify links (matched on YouTube Music), direct audio URLs and uploaded audio files, and searches by name.
+- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay from the YouTube Music radio.
+- Memory use is about 15 MB while playing and 9 to 11 MB idle, on the Pi. The stripped aarch64 binary is about 15 MB.
+- Saved playlists, a DJ role, stay-in-voice, and per-server settings that survive a restart.
+
+> [!NOTE]
+> tayama has only had daily use on one Orange Pi 3 LTS, in a handful of servers. It is a personal bot that happens to be tidy, not a hosted service.
+
+## Install
+
+There are no prebuilt binaries. It builds from source with Rust (edition 2024), and libopus is compiled in, so the host needs nothing extra.
+
+### Discord application
+
+1. Create an application and a bot in the [Discord developer portal](https://discord.com/developers/applications), and copy the token.
+2. For typed requests and the panel, turn on the **Message Content** intent on the Bot page.
+3. Invite it with the `bot` and `applications.commands` scopes. It needs View Channels, Send Messages, Embed Links, Read Message History, Manage Messages (to keep the panel channel clean and pin the panel), Connect and Speak. `/setup` also needs Manage Channels when it creates the channel itself.
+
+Commands register per server when the bot starts or joins one, so they appear straight away.
+
+### On a Linux host
+
+```sh
+cargo build --release
+TAYAMA_TOKEN=… ENABLE_TEXT_REQUESTS=true TAYAMA_DATA_DIR=./data ./target/release/tayama
+```
+
+### On a Raspberry Pi or similar, as a service
+
+`scripts/cross-build.sh` builds for `aarch64-unknown-linux-gnu` from an x86_64 machine, with either `cargo-zigbuild` and `zig`, or `cross` (Docker). It pins glibc 2.35.
+
+`scripts/tayama.service` is a systemd unit that runs `/opt/tayama/tayama`, reads `/opt/tayama/tayama.env`, restarts after 5 seconds and caps glibc's malloc arenas. First install, on the host, with the binary, the unit and an environment file copied over:
+
+```sh
+mkdir -p /opt/tayama/data
+install -m 755 tayama /opt/tayama/tayama
+install -m 600 tayama.env /opt/tayama/tayama.env
+cp tayama.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now tayama
+journalctl -u tayama -f
+```
+
+After that, `scripts/deploy.sh` builds, uploads the binary, swaps it in by rename, restarts the service and prints the recent log. `TAYAMA_HOST` (default `root@raspberrypi.local`) and `TAYAMA_SSH_KEY` point it somewhere else.
+
+`scripts/tayama.env` is the local copy of the environment file. It is ignored by git, since it holds the token.
+
+## Configuration
+
+Everything is set through the environment.
+
+| Variable | Meaning |
+|---|---|
+| `TAYAMA_TOKEN` | The bot token. Required. |
+| `ENABLE_TEXT_REQUESTS` | `true` turns on the message intents, typed requests and the panel. |
+| `TAYAMA_DATA_DIR` | Where the settings, playlists and uploads live. Default `/opt/tayama/data`. |
+| `ALLOWED_ROLES` | Comma-separated role ids allowed to use the bot. Empty means everyone. Administrators always pass. |
+| `RUST_LOG` | Log filter, `info` by default. |
+| `TAYAMA_GUILD_ID`, `TAYAMA_VOICE_ID`, `TAYAMA_FILE` or `TAYAMA_PLAY`, `TAYAMA_SECONDS` | The unattended measurement run: join a channel on start, queue the given sources and exit after N seconds. `scripts/run-tayama.sh` uses these. |
+
+## Using it
+
+### The panel
+
+`/setup` creates a `#music` channel, or adopts an existing one with `channel:`, and pins one message to it: the panel. Everything else posted there is deleted once it has been handled, so the panel is the channel's only content. Running `/setup` again repairs the panel instead of making a second one, and `/teardown` removes it (`delete_channel:true` removes the channel too).
+
+The panel shows the current track with its cover, a progress bar and what is up next. Its buttons are previous, play and pause, next, loop, autoplay and stop, with a menu to jump to any of the next 25 tracks once two or more are queued. Its accent follows the state: Apple Music red when playing, orange when paused, grey when idle.
+
+In the panel channel:
+
+- A song name queues the best match, and `!song name` posts a picker with the top ten results.
+- `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` and `jumpsongs` work as controls; `remove 3`, `move 1 3`, `skipto 4` and `seek 1:30` take positions and times.
+- An uploaded audio file is queued under its file name.
+
+Answers appear for a few seconds inside the panel instead of as new messages.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `/play`, `/next` | Queue a song name, a link or a playlist, at the end or next in line. |
+| `/search` | Search YouTube Music and pick a result from a menu. |
+| `/pause`, `/resume`, `/skip`, `/back`, `/stop` | Playback. `/stop` also clears the queue. |
+| `/queue`, `/nowplaying` | What is playing and what comes next. |
+| `/remove`, `/move`, `/skipto`, `/clear`, `/shuffle` | Edit the queue. `/skipto` keeps the tracks it skips over. |
+| `/seek` | `1:30`, `90`, or `+15` and `-15` from the current position. |
+| `/loop`, `/volume` | Loop the current track; volume from 0 to 200%. |
+| `/jumpsongs` | Whether a jump from the panel drops the tracks in between (on by default). |
+| `/playlist save`, `add`, `play`, `show`, `list`, `delete` | Saved playlists, per server, up to 200 tracks each. |
+| `/join`, `/leave`, `/stay` | Voice. `/stay` keeps the bot in its channel after everyone leaves, and across restarts. |
+| `/djrole`, `/djmode` | Limit playback controls to a role. Requests and searches stay open to everyone. |
+| `/setup`, `/teardown`, `/requestchannel` | The panel channel, or the older plain request channel without a panel. Manage Server only. |
+
+The bot joins whoever asks for a song, and leaves after fifteen minutes alone unless `/stay` is on.
+
+A playlist or album link queues its first 50 tracks. A `watch?v=…&list=…` link starts at that video and carries on down the list. Spotify tracks, albums and playlists are read from Spotify's public embed page, with no API key, and each track is matched on YouTube Music.
+
+Autoplay continues with the YouTube Music radio for the last track when the queue runs out, ten tracks at a time.
+
+### Where the data lives
+
+`TAYAMA_DATA_DIR` holds `settings.json` (per-server settings and the panel's ids), `playlists.json`, and `attachments/`, where uploads are copied before they play. Uploads older than six hours, or past 100 MB in total, are deleted, and the folder is emptied on start. Both JSON files are written to a temporary file and renamed into place.
+
+The queue itself is in memory and does not survive a restart.
+
+The bot connects to Discord, to YouTube for streams and lookups, to Spotify's embed page when given a Spotify link, and to whatever host a direct audio URL names. It sends nothing anywhere else.
+
+## Status
+
+The project is before 1.0 and changes when the bot needs something.
+
+| Platform | State |
+|---|---|
+| Linux aarch64 (Orange Pi 3 LTS, Ubuntu 22.04) | Runs as a service and is used daily |
+| Linux x86_64 | Builds, tests and the probes run here; not used as a service |
+| Windows, macOS | Not tried |
+
+- YouTube changes its internal API without notice. A change can break playback or search until the request in `src/resolve.rs` or `src/ytmusic.rs` is updated.
+- Discord's newer message components (containers, separators) are not in a released serenity yet, so the panel is an embed with buttons.
+- One panel channel per server.
+- Spotify matching goes through YouTube Music search, so obscure or region-locked tracks can be missed, and private playlists do not resolve.
+
+[docs/CHECKLIST.md](docs/CHECKLIST.md) is a manual pass through every command, for after a deploy. [docs/RESULTS.md](docs/RESULTS.md) has the measurements on the Pi, from the first build to the current one.
+
+## Build from source
+
+```sh
+cargo build --release        # the bot
+cargo test                   # unit tests, including the parsers against saved API answers
+cargo clippy --all-targets
+scripts/cross-build.sh       # aarch64 build for the Pi
+```
+
+The `examples/` directory has probes that call the live services without Discord, which is the quickest way to tell whether YouTube has changed something:
+
+```sh
+cargo run --example search_probe -- "hana ni natte"
+cargo run --example resolve_probe -- "https://music.youtube.com/watch?v=voAu0YRWUNE"
+cargo run --example playlist_probe -- "https://music.youtube.com/playlist?list=OLAK5uy_…"
+cargo run --example radio_probe -- voAu0YRWUNE
+cargo run --example spotify_probe -- "https://open.spotify.com/track/…"
+```
+
+The bot is built with:
+
+- [`serenity`](https://github.com/serenity-rs/serenity) for the gateway and [`songbird`](https://github.com/serenity-rs/songbird) for voice, including Discord's DAVE end-to-end encryption
+- [`symphonia`](https://github.com/pdeljanov/Symphonia) to demux WebM and Ogg, so Opus passes through untouched, and to decode uploads
+- libopus, built in through `opus2`
+- YouTube's own `player` endpoint for streams, and hand-written calls to YouTube Music's InnerTube API for search, radio and playlists
+- `tokio` and `reqwest` with `rustls`, one HTTP client and one TLS stack for the whole process
+
+### How playback works
+
+A track is resolved by asking YouTube's `player` endpoint as the visionOS client, which answers with direct stream URLs. Those URLs are throttled when read in one long request, so `src/proxy.rs` serves each one from a local port and reads YouTube in 1 MiB ranges, passing bytes on as they arrive. songbird reads from that port. A URL that expires mid-track is resolved again and the same range retried.
+
+| File | Role |
+|---|---|
+| `src/main.rs` | Gateway events, slash commands, typed requests, pickers |
+| `src/panel.rs` | The panel: rendering, the edit loop, `/setup` and `/teardown`, buttons |
+| `src/queue.rs` | Per-server queue, history, starting the next track |
+| `src/actions.rs` | Behaviour shared by commands, typed requests and the panel |
+| `src/resolve.rs`, `src/proxy.rs` | Stream resolution and the range proxy |
+| `src/ytmusic.rs` | Search, radio and playlists over InnerTube |
+| `src/spotify.rs` | Spotify links through the public embed page |
+| `src/settings.rs`, `src/playlists.rs` | The two JSON files, read once and kept in memory |
+| `src/permissions.rs`, `src/voice.rs`, `src/attachments.rs`, `src/stats.rs` | Roles, leaving empty channels, uploads, RSS and CPU logging |
+
+## Credits
+
+- **[`ytmusic-rs`](https://github.com/sonorahq/ytmusic-rs)**: asking YouTube's `player`
+  endpoint as the visionOS client, and retrying with the visitor id a refusal issues.
+- **[refryt](https://github.com/gridoe/refryt)**: where that resolver was first used, and
+  the reason this bot plays without yt-dlp.
+- **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the WEB_REMIX client version
+  scheme and the songs-only search filter.
+- **[youtui](https://github.com/nick42d/youtui)**: `ytmapi-rs`, which the bot used for
+  YouTube Music lookups before they were written by hand.
+- **[serenity](https://github.com/serenity-rs/serenity)**,
+  **[songbird](https://github.com/serenity-rs/songbird)** and
+  **[Symphonia](https://github.com/pdeljanov/Symphonia)**: everything between the bot and
+  Discord's voice servers.
+- **Apple Music**: the panel's colours.
+
+## Licence
+
+[GPL-3.0-or-later](LICENSE).
