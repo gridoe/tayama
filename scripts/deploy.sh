@@ -1,35 +1,76 @@
 #!/usr/bin/env bash
-# Build for the Pi, replace the binary atomically, and restart the tayama
-# service.
+# Build for the Pi and restart the bot there, in Docker or as a systemd service.
 #
 #   scripts/deploy.sh
 #
-# The old binary is replaced by rename, so the running process never sees
-# "text file busy" and a failed copy cannot leave a half-written executable.
+# Docker (the default): the binary is cross-built here and wrapped on the Pi in
+# a small image from scripts/Dockerfile.prebuilt, since compiling on the Pi
+# would take too long and not fit in its memory. It runs with the repository's
+# compose.yaml from $REMOTE_DIR, with $REMOTE_DIR/tayama.env as its .env.
+#
+# TAYAMA_DEPLOY=service: the old binary is replaced by rename, so the running
+# process never sees "text file busy" and a failed copy cannot leave a
+# half-written executable.
 set -euo pipefail
 
 HOST="${TAYAMA_HOST:-root@raspberrypi.local}"
 REMOTE_DIR="${TAYAMA_REMOTE_DIR:-/opt/tayama}"
 SERVICE="${TAYAMA_SERVICE:-tayama}"
-BIN="$(cd "$(dirname "$0")/.." && pwd)/target/aarch64-unknown-linux-gnu/release/tayama"
+MODE="${TAYAMA_DEPLOY:-docker}"
+KEY="${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/target/aarch64-unknown-linux-gnu/release/tayama"
+
+case "$MODE" in
+    docker | service) ;;
+    *) echo "error: TAYAMA_DEPLOY must be docker or service" >&2; exit 1 ;;
+esac
 
 echo "==> building for aarch64"
 PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH" \
-    "$(dirname "$0")/cross-build.sh"
+    "$ROOT/scripts/cross-build.sh"
 
 [[ -f "$BIN" ]] || { echo "error: missing $BIN" >&2; exit 1; }
 
 echo "==> preparing $HOST:$REMOTE_DIR"
-ssh -i "${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}" "$HOST" "mkdir -p '$REMOTE_DIR'"
+ssh -i "$KEY" "$HOST" "mkdir -p '$REMOTE_DIR/image'"
+
+if [[ "$MODE" == docker ]]; then
+    echo "==> copying the binary and the compose file"
+    scp -q -i "$KEY" "$BIN" "$HOST:$REMOTE_DIR/image/tayama"
+    scp -q -i "$KEY" "$ROOT/scripts/Dockerfile.prebuilt" "$HOST:$REMOTE_DIR/image/Dockerfile"
+    scp -q -i "$KEY" "$ROOT/compose.yaml" "$HOST:$REMOTE_DIR/compose.yaml"
+
+    echo "==> building the image and restarting"
+    ssh -i "$KEY" "$HOST" "
+        set -e
+        cd '$REMOTE_DIR'
+        [ -e .env ] || ln -s tayama.env .env
+        # The same token must not connect twice.
+        systemctl disable --now '$SERVICE' >/dev/null 2>&1 || true
+        docker build -q -t tayama image >/dev/null
+        docker compose up -d --no-build
+        docker image prune -f >/dev/null
+        sleep 3
+        docker compose ps --format '{{.Name}} {{.Status}}'
+    "
+
+    echo "==> recent log"
+    ssh -i "$KEY" "$HOST" "cd '$REMOTE_DIR' && docker compose logs --no-log-prefix --tail 12" || true
+    exit 0
+fi
 
 echo "==> copying to $HOST:$REMOTE_DIR/tayama.new"
-scp -q -i "${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}" "$BIN" "$HOST:$REMOTE_DIR/tayama.new"
-scp -q -i "${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}" "$(dirname "$0")/tayama.service" "$HOST:/etc/systemd/system/${SERVICE}.service"
+scp -q -i "$KEY" "$BIN" "$HOST:$REMOTE_DIR/tayama.new"
+scp -q -i "$KEY" "$ROOT/scripts/tayama.service" "$HOST:/etc/systemd/system/${SERVICE}.service"
 
 echo "==> installing and restarting ${SERVICE}"
-ssh -i "${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}" "$HOST" "
+ssh -i "$KEY" "$HOST" "
     set -e
     chmod 755 '$REMOTE_DIR/tayama.new'
+    if [ -f '$REMOTE_DIR/compose.yaml' ]; then
+        (cd '$REMOTE_DIR' && docker compose down) >/dev/null 2>&1 || true
+    fi
     systemctl stop '$SERVICE' 2>/dev/null || true
     mv '$REMOTE_DIR/tayama.new' '$REMOTE_DIR/tayama'
     systemctl daemon-reload
@@ -40,5 +81,4 @@ ssh -i "${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}" "$HOST" "
 "
 
 echo "==> recent log"
-ssh -i "${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}" "$HOST" \
-    "journalctl -u '$SERVICE' -n 12 --no-pager" || true
+ssh -i "$KEY" "$HOST" "journalctl -u '$SERVICE' -n 12 --no-pager" || true

@@ -133,7 +133,7 @@ the result is not what the arrow says.
 - [ ] `/search` and picker selection are allowed to non-DJ members when DJ mode is
       on (requests are open).
 - [ ] A search failure is now logged with the query and error in
-      `journalctl -u tayama`.
+      the log (`docker compose logs` in `/opt/tayama`).
 
 ## 5. Text-channel mode
 
@@ -311,7 +311,7 @@ In a server with `/setup`:
 - [ ] The panel keeps its buttons and jump menu after a restart.
 - [ ] A search picker opened before a restart can still queue its selected video.
 - [ ] Attachments from the previous run are cleaned from the data directory.
-- [ ] `systemctl is-enabled tayama` says `enabled` (starts on boot).
+- [ ] `systemctl is-enabled docker` says `enabled`, and the container has `restart: unless-stopped`, so it starts on boot.
 
 ## 15. Errors and edge cases
 
@@ -338,16 +338,15 @@ In a server with `/setup`:
 
 ## 16. Automated / operations
 
-- [ ] `cargo test` — 59 pass, 1 ignored.
+- [ ] `cargo test` — 85 pass, 1 ignored.
 - [ ] `cargo clippy` shows only the repository's pre-existing lints.
-- [ ] `systemctl is-active tayama` — active; `is-enabled` — enabled.
-- [ ] `journalctl -u tayama` shows `connected as Tayama`, registered commands, no
+- [ ] On the Pi, `docker compose ps` in `/opt/tayama` shows it up, and the
+      `tayama` systemd unit is disabled (`TAYAMA_DEPLOY=service` reverses both).
+- [ ] `docker compose logs` shows `connected as Tayama`, registered commands, no
       panics or repeated warnings.
 - [ ] Idle RSS ~9–11 MB and CPU ~0–0.2 %; it returns near that after playback.
-- [ ] The service uses `/opt/tayama`, `/opt/tayama/tayama.env`, and the
-      `tayama` unit.
-- [ ] `scripts/deploy.sh` completes, restarts the service, and leaves the panel in
-      place.
+- [ ] `scripts/deploy.sh` completes, restarts the container, and leaves the panel
+      in place.
 - [ ] `docker compose up -d --build` with a token in `.env` builds, starts, and
       logs `connected as` and `panel icons ready`.
 - [ ] After `docker compose down` and `up -d`, the settings and playlists are

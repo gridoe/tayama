@@ -47,7 +47,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-The first build takes a few minutes. It builds for the machine it runs on, so the same steps work on a Raspberry Pi. Settings and playlists live in the `data` volume and survive rebuilds; `docker compose down -v` deletes them. To update, run `git pull` and `docker compose up -d --build` again.
+The first build takes a few minutes. It builds for the machine it runs on, so the same steps work on an ARM board with a few gigabytes free; on a small one, the next section builds on another machine instead. Settings and playlists live in the `data` volume and survive rebuilds; `docker compose down -v` deletes them. To update, run `git pull` and `docker compose up -d --build` again.
 
 ### On a Linux host
 
@@ -56,25 +56,15 @@ cargo build --release
 TAYAMA_TOKEN=… TAYAMA_DATA_DIR=./data ./target/release/tayama
 ```
 
-### On a Raspberry Pi or similar, as a service
+### On a Raspberry Pi or similar, from another machine
 
-`scripts/cross-build.sh` builds for `aarch64-unknown-linux-gnu` from an x86_64 machine, with either `cargo-zigbuild` and `zig`, or `cross` (Docker). It pins glibc 2.35.
+Compiling on a small board is slow and needs more memory than it has, so `scripts/deploy.sh` builds on an x86_64 machine and sends the result over ssh. `scripts/cross-build.sh` does the build, for `aarch64-unknown-linux-gnu`, with either `cargo-zigbuild` and `zig`, or `cross` (Docker). It pins glibc 2.35.
 
-`scripts/tayama.service` is a systemd unit that runs `/opt/tayama/tayama`, reads `/opt/tayama/tayama.env`, restarts after 5 seconds and caps glibc's malloc arenas. First install, on the host, with the binary, the unit and an environment file copied over:
+By default the board runs it in Docker. `deploy.sh` copies the binary, `scripts/Dockerfile.prebuilt` and `compose.yaml` to `/opt/tayama`, builds a small image there around the binary, and restarts it with `docker compose`. The board needs Docker with the compose plugin, and `/opt/tayama/tayama.env` with the token in it; it becomes the compose file's `.env`. Settings and playlists are kept in the `tayama_data` volume.
 
-```sh
-mkdir -p /opt/tayama/data
-install -m 755 tayama /opt/tayama/tayama
-install -m 600 tayama.env /opt/tayama/tayama.env
-cp tayama.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now tayama
-journalctl -u tayama -f
-```
+`TAYAMA_DEPLOY=service` runs it as a systemd service instead: `scripts/tayama.service` runs `/opt/tayama/tayama`, reads the same env file, restarts after 5 seconds and caps glibc's malloc arenas. `deploy.sh` then swaps the binary in by rename and restarts the service. The data lives in `/opt/tayama/data`. Either way it stops the other one first, since the same token cannot be connected twice.
 
-After that, `scripts/deploy.sh` builds, uploads the binary, swaps it in by rename, restarts the service and prints the recent log. `TAYAMA_HOST` (default `root@raspberrypi.local`) and `TAYAMA_SSH_KEY` point it somewhere else.
-
-`scripts/tayama.env` is the local copy of the environment file, and can start as a copy of `.env.example`. It is ignored by git, since it holds the token.
+`TAYAMA_HOST` (default `root@raspberrypi.local`) and `TAYAMA_SSH_KEY` point it somewhere else. `scripts/tayama.env` is the local copy of the environment file, and can start as a copy of `.env.example`. It is ignored by git, since it holds the token.
 
 ## Configuration
 

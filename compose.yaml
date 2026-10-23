@@ -1,6 +1,7 @@
 services:
   tayama:
     build: .
+    image: tayama
     env_file: .env
     # A named volume, so the bot's own user owns it. Settings and playlists
     # live here and survive rebuilds.

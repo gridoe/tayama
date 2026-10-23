@@ -1,0 +1,17 @@
+# The run-time half of ../Dockerfile, around a binary built elsewhere.
+# scripts/deploy.sh cross-builds on a faster machine and builds this image on
+# the Pi, where compiling would take too long and not fit in memory.
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /data tayama \
+    && mkdir /data \
+    && chown tayama /data
+COPY tayama /usr/local/bin/tayama
+ENV TAYAMA_DATA_DIR=/data \
+    RUST_LOG=info \
+    MALLOC_ARENA_MAX=2
+USER tayama
+VOLUME /data
+ENTRYPOINT ["/usr/local/bin/tayama"]
