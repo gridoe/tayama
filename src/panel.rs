@@ -5,10 +5,10 @@
 //! Rendering is a pure function of queue state, so the panel is continuously
 //! reconciled rather than having to be updated from every call site.
 //!
-//! A command used anywhere else gets a floating player instead: the same
-//! panel, unpinned, posted under the command's answer and moved back to the
-//! bottom of that channel whenever the conversation goes quiet. It goes when
-//! the bot leaves voice. The dedicated channel never sees it.
+//! A server without one gets a floating player instead: the same panel,
+//! unpinned, posted under a command's answer and moved back to the bottom of
+//! that channel whenever the conversation goes quiet. It goes when the bot
+//! leaves voice, or when the server sets up a dedicated channel.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -433,9 +433,9 @@ async fn persist(guild_id: GuildId, panel: &Panel, message: MessageId) {
 }
 
 /// Post a floating player in `channel`, unless the guild already has one or
-/// that channel is the dedicated one. The first channel keeps it.
+/// has a dedicated panel. The first channel keeps it.
 pub async fn anchor_floating(guild_id: GuildId, channel: ChannelId) {
-    if panel_channel(guild_id) == Some(channel) || FLOATING.contains_key(&guild_id) {
+    if has_panel(guild_id) || FLOATING.contains_key(&guild_id) {
         return;
     }
     let Some(http) = http() else { return };
@@ -692,10 +692,8 @@ pub async fn setup(
         },
     };
 
-    // The dedicated channel never holds a floating player.
-    if floating_channel(guild_id) == Some(channel_id) {
-        drop_floating(guild_id).await;
-    }
+    // A server with a dedicated panel has no floating player.
+    drop_floating(guild_id).await;
 
     if let Some((old_channel, old_message)) = existing
         && old_channel != channel_id

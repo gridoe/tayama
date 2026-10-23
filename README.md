@@ -12,7 +12,7 @@ tayama is a Discord music bot written in Rust. It is one process: no Lavalink, n
 It was written to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
 
 - Plays links, playlists and albums, Spotify links, direct audio URLs and uploaded audio files, and searches by name.
-- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks, or a floating player in any channel that keeps itself at the bottom.
+- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks. Without one, a floating player that keeps itself at the bottom of the channel.
 - Memory use is about 15 MB while playing and 9 to 11 MB idle, on the Pi. The stripped aarch64 binary is about 15 MB.
 - Saved playlists, a DJ role, stay-in-voice, and per-server settings that survive a restart.
 
@@ -88,7 +88,7 @@ Answers appear for a few seconds inside the panel instead of as new messages.
 
 ### Without a dedicated channel
 
-Slash commands work in any channel. Outside the panel channel, a command that changes playback posts what it did for everyone, under the name of whoever asked, and the first one brings up a floating player: the same panel, unpinned, in that channel. When the chat pushes it up, it is posted again at the bottom once the channel has been quiet for two seconds, at most every five. It stays in the channel where it started and is deleted when the bot leaves voice. A server with a panel channel can have both; they show the same thing.
+In a server without `/setup`, a slash command that changes playback posts what it did for everyone, under the name of whoever asked, and the first one brings up a floating player: the same panel, unpinned, in that channel. When the chat pushes it up, it is posted again at the bottom once the channel has been quiet for two seconds, at most every five. It stays in the channel where it started and is deleted when the bot leaves voice, or when `/setup` creates a panel channel. With a panel channel, answers are private wherever the command is used.
 
 ### Commands
 

@@ -456,8 +456,8 @@ fn control_for(text: &str) -> Option<Control> {
     }
 }
 
-/// Commands whose success is posted for the whole channel when they are used
-/// outside the panel channel. Lookups, searches and settings stay private.
+/// Commands whose success is posted for the whole channel in a server without
+/// a panel channel. Lookups, searches and settings stay private.
 fn is_public_result(name: &str, subcommand: Option<&str>) -> bool {
     match name {
         "playlist" => subcommand == Some("play"),
@@ -778,9 +778,9 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         other => Err(format!("Unknown command `{other}`.")),
     };
 
-    // Outside the panel channel a successful change is everyone's business:
-    // it is posted in the channel, and the floating player follows it.
-    let public = panel::panel_channel(guild_id) != Some(command.channel_id)
+    // Without a panel channel a successful change is everyone's business: it
+    // is posted in the channel, and the floating player follows it.
+    let public = !panel::has_panel(guild_id)
         && is_public_result(
             &command.data.name,
             subcommand(&command).map(|(name, _)| name),
@@ -1492,11 +1492,11 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
     };
 
     match result {
-        // A /search outside the panel channel: the pick is posted for everyone
-        // and the private picker closes straight away.
+        // A /search in a server without a panel channel: the pick is posted
+        // for everyone and the private picker closes straight away.
         Ok(text)
             if ephemeral
-                && panel::panel_channel(guild_id) != Some(channel_id)
+                && !panel::has_panel(guild_id)
                 && announce(ctx, channel_id, &who, &text).await =>
         {
             forget_picker(message_id);

@@ -274,13 +274,8 @@ In a server without `/setup`, from `#general`:
 
 In a server with `/setup`:
 
-- [ ] `/play` in `#general` posts there publicly with a floating player, and the
-      dedicated panel updates as well.
-- [ ] A button on either player updates both.
-- [ ] Typed requests and slash commands in the panel channel behave as before:
-      private replies, no floating player.
-- [ ] `/setup channel:#general` removes the floating player in `#general`;
-      adopting another channel leaves it.
+- [ ] `/play` in `#general` answers privately and brings up no floating player.
+- [ ] Running `/setup` while a floating player is up deletes it.
 
 ## 14. Persistence and recovery
 
