@@ -77,10 +77,6 @@ const NOTE_TTL: Duration = Duration::from_secs(10);
 
 const UP_NEXT_SHOWN: usize = 3;
 const QUEUE_MENU: usize = 25;
-/// Discord sizes a button to its content, so an icon alone makes a narrow
-/// one. Blank braille cells are drawn as nothing but keep their width, and
-/// Discord does not trim them as it does spaces.
-const ICON_PAD: &str = "\u{2800}\u{2800}";
 const PURGE_LIMIT: usize = 200;
 
 static HTTP: OnceLock<Arc<Http>> = OnceLock::new();
@@ -1239,7 +1235,7 @@ fn components(view: &View) -> Vec<CreateActionRow> {
 fn control(id: &str, icon: &str, label: &str, style: ButtonStyle, disabled: bool) -> CreateButton {
     let button = CreateButton::new(id).style(style).disabled(disabled);
     match icons::icon(icon) {
-        Some(emoji) => button.emoji(emoji).label(ICON_PAD),
+        Some(emoji) => button.emoji(emoji),
         None => button.label(label),
     }
 }
