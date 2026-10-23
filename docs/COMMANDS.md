@@ -119,14 +119,17 @@ Controls are not case-sensitive.
 
 ### The panel
 
-The pinned panel has buttons for the same things, and they follow DJ mode too:
+The panel has buttons for the same things, and they follow DJ mode too:
 
 | Button | What it does |
 |---|---|
-| ⏮️ | Previous track |
-| ⏸️ / ▶️ | Pause and resume |
-| ⏭️ | Next track |
-| 🔁 | Loop the current track |
-| ♾️ | Autoplay: when the queue runs out, carry on with related tracks. Saved per server. |
-| ⏹️ | Stop and clear the queue |
-| Jump menu | Appears once two tracks are queued, and lists the next 25. `/jumpsongs` decides what happens to the tracks it skips. |
+| Shuffle | Shuffles the queue, like `/shuffle` |
+| Previous | Previous track |
+| Play / Pause | Pause and resume |
+| Next | Next track |
+| Repeat | Loop the current track, like `/loop` |
+| Autoplay | When the queue runs out, carry on with related tracks. Saved per server. |
+| Stop | Stop and clear the queue |
+| Up Next menu | Appears once two tracks are queued, and lists the next 25. `/jumpsongs` decides what happens to the tracks it skips. |
+
+The buttons show icons; if the bot could not upload them, they show these names instead.

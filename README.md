@@ -76,7 +76,7 @@ Everything is set through the environment.
 
 `/setup` creates a `#music` channel, or adopts an existing one with `channel:`, and pins one message to it: the panel. Everything else posted there is deleted once it has been handled, so the panel is the channel's only content. Running `/setup` again repairs the panel instead of making a second one, and `/teardown` removes it (`delete_channel:true` removes the channel too).
 
-The panel shows the current track with its cover, a progress bar and what is up next. Its buttons are previous, play and pause, next, loop, autoplay and stop, with a menu to jump to any of the next 25 tracks once two or more are queued. Its accent follows the state: Apple Music red when playing, orange when paused, grey when idle.
+The panel shows the current track with its cover, a progress bar with the time played and the time left, and the next three tracks. Its first row is shuffle, previous, play and pause, next and repeat; the second is autoplay and stop; a menu to jump to any of the next 25 tracks appears once two or more are queued. The buttons are grey with white icons, which the bot uploads once as its own emojis, and a mode that is on turns blue. The card is Apple Music red while playing and grey otherwise. Answers and the modes that are on show in the footer.
 
 In the panel channel:
 
@@ -84,7 +84,7 @@ In the panel channel:
 - `skip`, `stop`, `pause`, `resume`, `np`, `queue`, `loop`, `shuffle` and `jumpsongs` work as controls; `remove 3`, `move 1 3`, `skipto 4` and `seek 1:30` take positions and times.
 - An uploaded audio file is queued under its file name.
 
-Answers appear for a few seconds inside the panel instead of as new messages.
+Answers appear for a few seconds in the panel's footer instead of as new messages.
 
 ### Without a dedicated channel
 
@@ -174,7 +174,8 @@ A track is resolved to a direct stream URL. Those URLs are throttled when read i
 | File | Role |
 |---|---|
 | `src/main.rs` | Gateway events, slash commands, typed requests, pickers |
-| `src/panel.rs` | The panel: rendering, the edit loop, `/setup` and `/teardown`, buttons |
+| `src/panel.rs` | The panel and the floating player: rendering, the edit loop, `/setup` and `/teardown`, buttons |
+| `src/icons.rs` | The button icons, uploaded once as the bot's own emojis |
 | `src/queue.rs` | Per-server queue, history, starting the next track |
 | `src/actions.rs` | Behaviour shared by commands, typed requests and the panel |
 | `src/resolve.rs`, `src/proxy.rs` | Stream resolution and the range proxy |
@@ -195,7 +196,8 @@ A track is resolved to a direct stream URL. Those URLs are throttled when read i
   **[songbird](https://github.com/serenity-rs/songbird)** and
   **[Symphonia](https://github.com/pdeljanov/Symphonia)**: everything between the bot and
   Discord's voice servers.
-- **Apple Music**: the panel's colours.
+- **[Lucide](https://lucide.dev)**: the button icons (ISC licence).
+- **Apple Music**: the panel's colours and layout.
 
 ## See also
 

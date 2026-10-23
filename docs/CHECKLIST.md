@@ -199,7 +199,17 @@ panel):
 
 ## 9. Panel controls and refresh
 
-- [ ] Previous, play/pause, next, loop, autoplay, stop all work.
+- [ ] The first start logs `panel icons ready` with `uploaded=8`; later starts
+      log `found=8 uploaded=0`.
+- [ ] Every button is grey with a white icon; repeat and autoplay turn blue when
+      on. No emoji anywhere on the panel.
+- [ ] Shuffle, previous, play/pause, next, repeat, autoplay and stop all work.
+      Shuffle is dimmed with fewer than two queued tracks.
+- [ ] The card is red while playing and grey when paused or idle; the author line
+      reads Now Playing, Paused or Loading.
+- [ ] The bar line shows elapsed time on the left and remaining time, as `-2:24`,
+      on the right. "Requested by" sits under it.
+- [ ] Up Next shows three tracks with their artists, then "and N more".
 - [ ] The jump menu is absent with one queued track and works once a second track
       is queued.
 - [ ] Click the jump menu right after a track change: it plays the track named in
@@ -208,11 +218,15 @@ panel):
 - [ ] The buttons and jump menu remain after several clock ticks (progress edits
       no longer resend unchanged components).
 - [ ] Idle and paused states do not produce constant edits.
-- [ ] Text-request feedback appears inside the panel and clears after ~8 seconds.
+- [ ] Text-request feedback and button answers appear in the footer and clear
+      after ~8 seconds, without the card changing height.
+- [ ] The idle card says "Type a song name" in the panel channel and "Use /play"
+      on the floating player.
 - [ ] The panel stays pinned and is the only message in the managed channel.
 - [ ] Deleting the panel while playing restores it; deleting while idle restores
       it within 5 minutes.
-- [ ] The autoplay button and footer agree; the loop button and footer agree.
+- [ ] The footer names only the modes that are on (Repeat, Autoplay), and agrees
+      with the buttons.
 - [ ] With nothing playing, the transport buttons are dimmed but autoplay remains
       usable.
 

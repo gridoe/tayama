@@ -5,6 +5,7 @@
 
 mod actions;
 mod attachments;
+mod icons;
 mod panel;
 mod permissions;
 mod playlists;
@@ -98,8 +99,10 @@ impl EventHandler for Handler {
             register_commands(&ctx, guild_id).await;
         }
 
-        // Repost broken panels, rejoin configured voice channels, start the
+        // Icons first, so restored panels render with them. Then repost
+        // broken panels, rejoin configured voice channels, and start the
         // reconciler that keeps the panel in step with playback.
+        icons::sync(&ctx).await;
         panel::restore(&ctx).await;
         voice::spawn(ctx.clone());
 

@@ -20,17 +20,16 @@ use serenity::all::{
     Context, CreateActionRow, CreateAllowedMentions, CreateButton, CreateChannel, CreateEmbed,
     CreateEmbedAuthor, CreateEmbedFooter, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
     CreateSelectMenuOption, EditMessage, GetMessages, GuildId, Http, MessageId,
-    PermissionOverwrite, PermissionOverwriteType, Permissions, ReactionType,
+    PermissionOverwrite, PermissionOverwriteType, Permissions,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, error, info, warn};
 
 use crate::queue::{self, Current, Queued};
-use crate::{actions, permissions, settings};
+use crate::{actions, icons, permissions, settings};
 
 // Apple system palette: one accent per state, nothing else is coloured.
 const ACCENT_PLAYING: u32 = 0x00FA_233B;
-const ACCENT_PAUSED: u32 = 0x00FF_9F0A;
 const ACCENT_IDLE: u32 = 0x008E_8E93;
 
 const SEGMENTS: usize = 16;
@@ -76,12 +75,11 @@ const MIN_BUMP_GAP: Duration = Duration::from_secs(5);
 /// How long a public answer stays above the floating player.
 const NOTE_TTL: Duration = Duration::from_secs(10);
 
-const QUEUE_SHOWN: usize = 5;
+const UP_NEXT_SHOWN: usize = 3;
 const QUEUE_MENU: usize = 25;
 const PURGE_LIMIT: usize = 200;
 
 static HTTP: OnceLock<Arc<Http>> = OnceLock::new();
-static IDENTITY: OnceLock<Identity> = OnceLock::new();
 static PANELS: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
 static FLOATING: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
 /// The last public answer per guild: each new one replaces it, and it goes
@@ -89,11 +87,6 @@ static FLOATING: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap:
 static NOTES: LazyLock<DashMap<GuildId, (ChannelId, MessageId)>> = LazyLock::new(DashMap::new);
 static FLASHES: LazyLock<DashMap<GuildId, Flash>> = LazyLock::new(DashMap::new);
 static TICKER: OnceLock<()> = OnceLock::new();
-
-struct Identity {
-    name: String,
-    avatar: Option<String>,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -168,25 +161,12 @@ struct View {
 }
 
 /// Called once on ready, before panels are registered.
-pub fn init(http: Arc<Http>, name: String, avatar: Option<String>) {
+pub fn init(http: Arc<Http>) {
     let _ = HTTP.set(http);
-    let _ = IDENTITY.set(Identity { name, avatar });
 }
 
 fn http() -> Option<Arc<Http>> {
     HTTP.get().cloned()
-}
-
-fn bot_name() -> &'static str {
-    IDENTITY
-        .get()
-        .map_or("Tayama", |identity| identity.name.as_str())
-}
-
-fn bot_avatar() -> Option<String> {
-    IDENTITY
-        .get()
-        .and_then(|identity| identity.avatar.clone())
 }
 
 /// Register the deployed panel of a guild and keep it up to date.
@@ -292,7 +272,7 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
         return;
     }
 
-    let (embed, components) = render(&view(guild_id).await);
+    let (embed, components) = render(&view(guild_id).await, panel.kind);
     let embed_key = json_key(&embed);
     let components_key = json_key(&components);
     let embed_changed = inner.last_embed.as_deref() != Some(embed_key.as_str());
@@ -398,7 +378,7 @@ async fn repost_panel(guild_id: GuildId, panel: &Arc<Panel>) {
         return;
     }
 
-    let (embed, components) = render(&view(guild_id).await);
+    let (embed, components) = render(&view(guild_id).await, panel.kind);
     let embed_key = json_key(&embed);
     let components_key = json_key(&components);
     let builder = CreateMessage::new()
@@ -445,7 +425,7 @@ pub async fn anchor_floating(guild_id: GuildId, channel: ChannelId) {
     }
     let Some(http) = http() else { return };
 
-    let (embed, components) = render(&view(guild_id).await);
+    let (embed, components) = render(&view(guild_id).await, Kind::Floating);
     let embed_key = json_key(&embed);
     let components_key = json_key(&components);
     let builder = CreateMessage::new()
@@ -529,7 +509,7 @@ async fn bump(guild_id: GuildId, panel: &Arc<Panel>) {
     inner.bump_after = None;
     inner.last_bump = now;
 
-    let (embed, components) = render(&view(guild_id).await);
+    let (embed, components) = render(&view(guild_id).await, panel.kind);
     let embed_key = json_key(&embed);
     let components_key = json_key(&components);
     let builder = CreateMessage::new()
@@ -762,7 +742,7 @@ pub async fn setup(
             (message, None)
         }
         None => {
-            let (embed, components) = render(&view(guild_id).await);
+            let (embed, components) = render(&view(guild_id).await, Kind::Dedicated);
             let payload = (json_key(&embed), json_key(&components));
             let message = channel_id
                 .send_message(
@@ -940,15 +920,7 @@ async fn verify(guild_id: GuildId, panel: &Arc<Panel>) {
 
 /// Restore panels after a restart, then start the ticker.
 pub async fn restore(ctx: &Context) {
-    let (name, avatar) = {
-        let user = ctx.cache.current_user();
-        (
-            user.name.clone(),
-            user.avatar_url()
-                .or_else(|| Some(user.default_avatar_url())),
-        )
-    };
-    init(ctx.http.clone(), name, avatar);
+    init(ctx.http.clone());
 
     for (guild_id, channel, message) in settings::panels().await {
         let panel = register(guild_id, channel, message);
@@ -1063,60 +1035,29 @@ fn json_key<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
-    let idle = view.current.is_none();
-    let paused = view.paused;
-    let accent = if idle {
-        ACCENT_IDLE
-    } else if paused {
-        ACCENT_PAUSED
-    } else {
+fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
+    // One accent, for playing. Paused and idle are the same quiet grey: a
+    // dimmed state, not a second colour.
+    let accent = if view.current.is_some() && !view.paused {
         ACCENT_PLAYING
+    } else {
+        ACCENT_IDLE
     };
+    let mut embed = CreateEmbed::new().color(accent);
 
-    let mut description = String::new();
     match &view.current {
         Some(current) => {
-            if let Some(artist) = current
-                .artist
-                .as_deref()
-                .map(str::trim)
-                .filter(|artist| !artist.is_empty())
-            {
-                description.push_str(&format!("**{}**\n\n", truncate(artist, 70)));
-            }
-            if view.loading {
-                description.push_str("-# Loading");
+            let state = if view.loading {
+                "Loading"
+            } else if view.paused {
+                "Paused"
             } else {
-                if let Some(duration) = current.duration {
-                    description.push_str(&bar(view.position, duration));
-                    description.push('\n');
-                }
-                let mut meta = vec![queue::format_clock(view.position)];
-                if let Some(duration) = current.duration {
-                    meta.push(queue::format_clock(duration));
-                }
-                if let Some(requester) = &current.requester {
-                    meta.push(format!("@{}", truncate(&requester.name, 20)));
-                }
-                description.push_str(&format!("-# {}", meta.join(" · ")));
-            }
-        }
-        None => description.push_str(
-            "Type a song name to add it to the queue.\n-# Start with ! to pick from search results.",
-        ),
-    }
-    if let Some(flash) = &view.flash {
-        description.push_str("\n\n-# ");
-        description.push_str(&flash.text);
-    }
-
-    let mut embed = CreateEmbed::new().color(accent).description(description);
-    match &view.current {
-        Some(current) => {
+                "Now Playing"
+            };
             embed = embed
-                .author(CreateEmbedAuthor::new(if paused { "Paused" } else { "Now Playing" }))
-                .title(truncate(&current.title, 80));
+                .author(CreateEmbedAuthor::new(state))
+                .title(truncate(&current.title, 80))
+                .description(now_playing(view, current));
             if let Some(video_id) = &current.video_id {
                 embed = embed
                     .url(format!("https://music.youtube.com/watch?v={video_id}"))
@@ -1129,62 +1070,109 @@ fn render(view: &View) -> (CreateEmbed, Vec<CreateActionRow>) {
             }
         }
         None => {
-            embed = embed.title("Nothing Playing");
+            let hint = match kind {
+                Kind::Dedicated => {
+                    "Type a song name to add it.\n-# Start with ! to choose from search results."
+                }
+                Kind::Floating => "Use /play to add a song.",
+            };
+            embed = embed.title("Nothing Playing").description(hint);
         }
     }
-
-    let mut footer = String::from(bot_name());
-    if !idle {
-        footer.push_str(if view.looping { " · Loop on" } else { " · Loop off" });
-        footer.push_str(if view.autoplay {
-            " · Autoplay on"
-        } else {
-            " · Autoplay off"
-        });
-    }
-    let mut footer_builder = CreateEmbedFooter::new(footer);
-    if let Some(avatar) = bot_avatar() {
-        footer_builder = footer_builder.icon_url(avatar);
-    }
-    embed = embed.footer(footer_builder);
 
     if !view.queue.is_empty() {
-        let mut value = String::new();
-        for (index, item) in view.queue.iter().take(QUEUE_SHOWN).enumerate() {
-            match item.duration {
-                Some(duration) => value.push_str(&format!(
-                    "{}. {} · {}\n",
-                    index + 1,
-                    truncate(&item.title, 50),
-                    queue::format_clock(duration)
-                )),
-                None => value.push_str(&format!(
-                    "{}. {}\n",
-                    index + 1,
-                    truncate(&item.title, 50)
-                )),
-            }
-        }
-        if view.queue_len > QUEUE_SHOWN {
-            value.push_str(&format!("-# …and {} more", view.queue_len - QUEUE_SHOWN));
-        }
-        embed = embed.field(
-            format!("Up Next · {}", view.queue_len),
-            value.trim_end(),
-            false,
-        );
+        embed = embed.field(up_next_name(view.queue_len), up_next(view), false);
+    }
+
+    // The footer holds one transient answer, or else the modes that are on:
+    // it never says what is off, and it changes without moving the card.
+    if let Some(text) = footer(view) {
+        embed = embed.footer(CreateEmbedFooter::new(text));
     }
 
     (embed, components(view))
 }
 
+/// Artist, the bar with elapsed and remaining time, and who asked for it.
+fn now_playing(view: &View, current: &Current) -> String {
+    let mut lines = Vec::new();
+    if let Some(artist) = current
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|artist| !artist.is_empty())
+    {
+        lines.push(truncate(artist, 70));
+    }
+    if !view.loading {
+        let elapsed = queue::format_clock(view.position);
+        lines.push(match current.duration {
+            Some(duration) => format!(
+                "{elapsed}  {}  {}",
+                bar(view.position, duration),
+                remaining(view.position, duration)
+            ),
+            None => elapsed,
+        });
+    }
+    if let Some(requester) = &current.requester {
+        lines.push(format!("-# Requested by {}", truncate(&requester.name, 32)));
+    }
+    lines.join("\n")
+}
+
+/// Time left, the way Apple Music shows it: `-2:24`.
+fn remaining(position: Duration, duration: Duration) -> String {
+    format!("-{}", queue::format_clock(duration.saturating_sub(position)))
+}
+
+fn up_next_name(queue_len: usize) -> String {
+    if queue_len > UP_NEXT_SHOWN {
+        format!("Up Next · {queue_len}")
+    } else {
+        "Up Next".to_owned()
+    }
+}
+
+/// Two lines per track, title over a quiet artist and length, Apple-list style.
+fn up_next(view: &View) -> String {
+    let mut lines = Vec::new();
+    for item in view.queue.iter().take(UP_NEXT_SHOWN) {
+        lines.push(truncate(&item.title, 60));
+        let detail: Vec<String> = item
+            .artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|artist| !artist.is_empty())
+            .map(|artist| truncate(artist, 40))
+            .into_iter()
+            .chain(item.duration.map(queue::format_clock))
+            .collect();
+        if !detail.is_empty() {
+            lines.push(format!("-# {}", detail.join(" · ")));
+        }
+    }
+    if view.queue_len > UP_NEXT_SHOWN {
+        lines.push(format!("-# and {} more", view.queue_len - UP_NEXT_SHOWN));
+    }
+    lines.join("\n")
+}
+
+fn footer(view: &View) -> Option<String> {
+    if let Some(flash) = &view.flash {
+        return Some(flash.text.clone());
+    }
+    // Modes mean nothing while idle.
+    view.current.as_ref()?;
+    let modes: Vec<&str> = [(view.looping, "Repeat"), (view.autoplay, "Autoplay")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    (!modes.is_empty()).then(|| modes.join(" · "))
+}
+
 fn components(view: &View) -> Vec<CreateActionRow> {
     let idle = view.current.is_none();
-    let (toggle_emoji, toggle_style) = if view.paused {
-        ("▶️", ButtonStyle::Success)
-    } else {
-        ("⏸️", ButtonStyle::Secondary)
-    };
     let mode = |on: bool| {
         if on {
             ButtonStyle::Primary
@@ -1192,18 +1180,24 @@ fn components(view: &View) -> Vec<CreateActionRow> {
             ButtonStyle::Secondary
         }
     };
+    let (toggle_icon, toggle_label) = if view.paused || idle {
+        ("play", "Play")
+    } else {
+        ("pause", "Pause")
+    };
 
     let mut rows = vec![
         CreateActionRow::Buttons(vec![
-            button("panel:prev", "⏮️", ButtonStyle::Secondary, idle),
-            button("panel:toggle", toggle_emoji, toggle_style, idle),
-            button("panel:next", "⏭️", ButtonStyle::Secondary, idle),
+            control("panel:shuffle", "shuffle", "Shuffle", ButtonStyle::Secondary, view.queue.len() < 2),
+            control("panel:prev", "previous", "Previous", ButtonStyle::Secondary, idle),
+            control("panel:toggle", toggle_icon, toggle_label, ButtonStyle::Secondary, idle),
+            control("panel:next", "next", "Next", ButtonStyle::Secondary, idle),
+            control("panel:loop", "repeat", "Repeat", mode(view.looping), idle),
         ]),
         CreateActionRow::Buttons(vec![
-            button("panel:loop", "🔁", mode(view.looping), idle),
             // A setting, not a transport control: usable even when idle.
-            button("panel:autoplay", "♾️", mode(view.autoplay), false),
-            button("panel:stop", "⏹️", ButtonStyle::Danger, idle),
+            labelled("panel:autoplay", "autoplay", "Autoplay", mode(view.autoplay), false),
+            labelled("panel:stop", "stop", "Stop", ButtonStyle::Secondary, idle),
         ]),
     ];
 
@@ -1214,34 +1208,53 @@ fn components(view: &View) -> Vec<CreateActionRow> {
             .queue
             .iter()
             .take(QUEUE_MENU)
-            .enumerate()
-            .map(|(index, item)| {
+            .map(|item| {
                 let mut option = CreateSelectMenuOption::new(
-                    truncate(&format!("{}. {}", index + 1, item.title), 90),
+                    truncate(&item.title, 90),
                     // The id, not the current position: by the time the click
                     // arrives the queue may have moved underneath the menu.
                     item.id.to_string(),
                 );
-                if let Some(duration) = item.duration {
-                    option = option.description(queue::format_clock(duration));
+                let detail: Vec<String> = item
+                    .artist
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|artist| !artist.is_empty())
+                    .map(|artist| truncate(artist, 60))
+                    .into_iter()
+                    .chain(item.duration.map(queue::format_clock))
+                    .collect();
+                if !detail.is_empty() {
+                    option = option.description(detail.join(" · "));
                 }
                 option
             })
             .collect();
         rows.push(CreateActionRow::SelectMenu(
             CreateSelectMenu::new("panel:jump", CreateSelectMenuKind::String { options })
-                .placeholder("Jump to a track"),
+                .placeholder("Up Next"),
         ));
     }
 
     rows
 }
 
-fn button(id: &str, emoji: &str, style: ButtonStyle, disabled: bool) -> CreateButton {
-    CreateButton::new(id)
-        .style(style)
-        .emoji(ReactionType::Unicode(emoji.to_owned()))
-        .disabled(disabled)
+/// An icon-only control, or its name when the icon could not be uploaded.
+fn control(id: &str, icon: &str, label: &str, style: ButtonStyle, disabled: bool) -> CreateButton {
+    let button = CreateButton::new(id).style(style).disabled(disabled);
+    match icons::icon(icon) {
+        Some(emoji) => button.emoji(emoji),
+        None => button.label(label),
+    }
+}
+
+/// A control that carries its name next to the icon.
+fn labelled(id: &str, icon: &str, label: &str, style: ButtonStyle, disabled: bool) -> CreateButton {
+    let button = CreateButton::new(id).style(style).disabled(disabled).label(label);
+    match icons::icon(icon) {
+        Some(emoji) => button.emoji(emoji),
+        None => button,
+    }
 }
 
 fn bar(position: Duration, duration: Duration) -> String {
@@ -1273,6 +1286,7 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 enum Action {
+    Shuffle,
     Prev,
     Toggle,
     Next,
@@ -1284,6 +1298,7 @@ enum Action {
 
 fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Action> {
     match custom_id {
+        "panel:shuffle" => Some(Action::Shuffle),
         "panel:prev" => Some(Action::Prev),
         "panel:toggle" => Some(Action::Toggle),
         "panel:next" => Some(Action::Next),
@@ -1302,6 +1317,7 @@ fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Ac
 
 async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
     match action {
+        Action::Shuffle => actions::shuffle(guild_id).await.map(|_| "Shuffled".to_owned()),
         Action::Prev => match queue::back(guild_id).await {
             Some(title) => Ok(format!("Playing previous · {title}")),
             None => Err("There is nothing to go back to.".to_owned()),
@@ -1320,9 +1336,9 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
         Action::Next => actions::skip(guild_id).await.map(|_| "Skipped".to_owned()),
         Action::Loop => queue::toggle_loop(guild_id).await.map(|looping| {
             if looping {
-                "Loop on".to_owned()
+                "Repeat on".to_owned()
             } else {
-                "Loop off".to_owned()
+                "Repeat off".to_owned()
             }
         }),
         Action::Autoplay => {
@@ -1374,7 +1390,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        ACCENT_IDLE, ACCENT_PAUSED, ACCENT_PLAYING, EDIT_LIMIT, EDIT_WINDOW, Edits, FILLED,
+        ACCENT_IDLE, ACCENT_PLAYING, Kind, EDIT_LIMIT, EDIT_WINDOW, Edits, FILLED,
         MIN_BUMP_GAP, SEGMENTS, View, action_for, bar, bump_due, pushes_player_up, render,
     };
     use serenity::all::MessageId;
@@ -1411,12 +1427,12 @@ mod tests {
     }
 
     fn embed_json(view: &View) -> serde_json::Value {
-        let (embed, _) = render(view);
+        let (embed, _) = render(view, Kind::Dedicated);
         serde_json::to_value(&embed).expect("embed serialises")
     }
 
     fn rows_json(view: &View) -> serde_json::Value {
-        let (_, rows) = render(view);
+        let (_, rows) = render(view, Kind::Dedicated);
         serde_json::to_value(&rows).expect("components serialise")
     }
 
@@ -1452,36 +1468,63 @@ mod tests {
         assert_eq!(embed["color"], serde_json::json!(ACCENT_IDLE));
         assert_eq!(embed["title"], "Nothing Playing");
         assert!(embed.get("fields").is_none());
+        assert!(embed.get("footer").is_none(), "nothing to say while idle");
 
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(2));
         let transport = rows[0]["components"].as_array().expect("transport");
-        assert_eq!(transport.len(), 3);
+        assert_eq!(transport.len(), 5);
         // Idle dims the controls instead of hiding them, so the card never reflows.
         assert!(transport.iter().all(|button| button["disabled"] == true));
         let modes = rows[1]["components"].as_array().expect("modes");
-        assert_eq!(modes.len(), 3);
+        assert_eq!(modes.len(), 2);
         // Autoplay is a setting and stays usable while idle.
-        assert_eq!(modes[1]["custom_id"], "panel:autoplay");
-        assert_eq!(modes[1]["disabled"], false);
+        assert_eq!(modes[0]["custom_id"], "panel:autoplay");
+        assert_eq!(modes[0]["disabled"], false);
     }
 
     #[test]
-    fn playing_and_paused_use_their_accents() {
+    fn idle_hint_matches_the_panel() {
+        let view = sample(None, false);
+        let (dedicated, _) = render(&view, Kind::Dedicated);
+        let (floating, _) = render(&view, Kind::Floating);
+        let dedicated = serde_json::to_value(&dedicated).expect("embed");
+        let floating = serde_json::to_value(&floating).expect("embed");
+        assert!(dedicated["description"].as_str().unwrap_or_default().starts_with("Type a song name"));
+        assert_eq!(floating["description"], "Use /play to add a song.");
+    }
+
+    #[test]
+    fn only_playing_is_coloured_and_every_button_is_grey() {
         let playing = sample(Some(current(None)), false);
         assert_eq!(embed_json(&playing)["color"], serde_json::json!(ACCENT_PLAYING));
         // Two button rows; no jump menu with an empty queue.
         assert_eq!(rows_json(&playing).as_array().map(Vec::len), Some(2));
 
         let paused = sample(Some(current(None)), true);
-        assert_eq!(embed_json(&paused)["color"], serde_json::json!(ACCENT_PAUSED));
+        assert_eq!(embed_json(&paused)["color"], serde_json::json!(ACCENT_IDLE));
         let rows = rows_json(&paused);
-        // Resume is the one green (Success, 3) button in the whole UI.
-        assert_eq!(rows[0]["components"][1]["style"], serde_json::json!(3));
-        assert_eq!(
-            rows[0]["components"][1]["emoji"]["name"],
-            serde_json::json!("▶️")
-        );
+        for row in rows.as_array().expect("rows") {
+            for button in row["components"].as_array().expect("buttons") {
+                assert_eq!(button["style"], serde_json::json!(2), "{button}");
+            }
+        }
+    }
+
+    #[test]
+    fn buttons_fall_back_to_their_names_without_icons() {
+        // No icons were uploaded in a test run.
+        let rows = rows_json(&sample(Some(current(None)), true));
+        let labels: Vec<&str> = rows[0]["components"]
+            .as_array()
+            .expect("transport")
+            .iter()
+            .map(|button| button["label"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(labels, ["Shuffle", "Previous", "Play", "Next", "Repeat"]);
+        assert_eq!(rows[1]["components"][0]["label"], "Autoplay");
+        assert_eq!(rows[1]["components"][1]["label"], "Stop");
+        assert!(!serde_json::to_string(&rows).expect("json").contains("\"emoji\""));
     }
 
     #[test]
@@ -1489,15 +1532,18 @@ mod tests {
         let view = sample(Some(current(Some("abc"))), false);
         let embed = embed_json(&view);
         let description = embed["description"].as_str().expect("description");
-        assert!(description.contains("**Ryokuoushoku Shakai**"));
-        assert!(description.contains(FILLED));
-        assert!(description.contains("-# 1:20 · 3:44 · @iv"));
+        let lines: Vec<&str> = description.lines().collect();
+        assert_eq!(lines[0], "Ryokuoushoku Shakai");
+        assert!(lines[1].starts_with("1:20  "));
+        assert!(lines[1].contains(FILLED));
+        assert!(lines[1].ends_with("  -2:24"));
+        assert_eq!(lines[2], "-# Requested by iv");
         assert_eq!(embed["title"], "Hana ni Natte");
         assert!(
             embed["url"].as_str().unwrap_or_default().contains("abc"),
             "the title links to the track"
         );
-        assert_eq!(embed["footer"]["text"], "Tayama · Loop off · Autoplay off");
+        assert!(embed.get("footer").is_none(), "no modes on, nothing to say");
     }
 
     #[test]
@@ -1505,9 +1551,9 @@ mod tests {
         let mut view = sample(Some(current(Some("abc"))), false);
         view.loading = true;
         let embed = embed_json(&view);
+        assert_eq!(embed["author"]["name"], "Loading");
         let description = embed["description"].as_str().unwrap_or_default();
-        assert!(description.contains("**Ryokuoushoku Shakai**"));
-        assert!(description.contains("-# Loading"));
+        assert!(description.starts_with("Ryokuoushoku Shakai"));
         assert!(!description.contains(FILLED));
         assert_eq!(embed["title"], "Hana ni Natte");
     }
@@ -1522,7 +1568,14 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(!description.contains(FILLED));
-        assert!(description.contains("-# 1:20 · @iv"));
+        assert_eq!(description, "Ryokuoushoku Shakai\n1:20\n-# Requested by iv");
+    }
+
+    #[test]
+    fn remaining_time_counts_down_and_stops_at_zero() {
+        let total = Duration::from_secs(224);
+        assert_eq!(super::remaining(Duration::from_secs(80), total), "-2:24");
+        assert_eq!(super::remaining(Duration::from_secs(300), total), "-0:00");
     }
 
     #[test]
@@ -1533,7 +1586,7 @@ mod tests {
                 Queued::new(
                     Source::Youtube("id".to_owned()),
                     format!("Track {index}"),
-                    None,
+                    Some("Artist".to_owned()),
                     Some(Duration::from_secs(120)),
                     None,
                 )
@@ -1544,11 +1597,19 @@ mod tests {
         let field = &embed["fields"][0];
         assert_eq!(field["name"], "Up Next · 8");
         let value = field["value"].as_str().expect("field value");
-        assert_eq!(value.lines().count(), 6); // five tracks + "and 3 more"
-        assert!(value.contains("…and 3 more"));
-
+        // Three tracks of two lines each, then the rest in one line.
+        assert_eq!(value.lines().count(), 7);
+        assert!(value.starts_with("Track 0\n-# Artist · 2:00\n"));
+        assert!(value.ends_with("-# and 5 more"));
         // A queue worth jumping into gets its own menu.
-        assert_eq!(rows_json(&view).as_array().map(Vec::len), Some(3));
+        let rows = rows_json(&view);
+        assert_eq!(rows.as_array().map(Vec::len), Some(3));
+        assert_eq!(rows[2]["components"][0]["placeholder"], "Up Next");
+        assert_eq!(rows[2]["components"][0]["options"][0]["description"], "Artist · 2:00");
+
+        view.queue.truncate(2);
+        view.queue_len = 2;
+        assert_eq!(embed_json(&view)["fields"][0]["name"], "Up Next", "all of it is shown");
     }
 
     #[test]
@@ -1569,7 +1630,6 @@ mod tests {
             None,
         );
         let ids = (first.id, second.id);
-
         view.queue = vec![first];
         view.queue_len = 1;
         let rows = rows_json(&view);
@@ -1578,32 +1638,39 @@ mod tests {
             Some(2),
             "one queued track leaves no jump menu"
         );
+        assert_eq!(rows[0]["components"][0]["disabled"], true, "nothing to shuffle");
 
         view.queue.push(second);
         view.queue_len = 2;
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
+        assert_eq!(rows[0]["components"][0]["disabled"], false);
         let menu = &rows[2]["components"][0];
         assert_eq!(menu["custom_id"], "panel:jump");
         assert_eq!(menu["options"].as_array().map(Vec::len), Some(2));
+        assert_eq!(menu["options"][0]["label"], "Next");
         assert_eq!(menu["options"][0]["value"], ids.0.to_string());
         assert_eq!(menu["options"][1]["value"], ids.1.to_string());
     }
 
     #[test]
-    fn flash_is_a_subtext_line_inside_the_panel() {
-        let mut view = sample(None, false);
+    fn flash_takes_the_footer_and_leaves_the_description_alone() {
+        let mut view = sample(Some(current(None)), false);
+        view.looping = true;
+        let before = embed_json(&view);
+        assert_eq!(before["footer"]["text"], "Repeat");
+
         view.flash = Some(super::Flash {
             text: "Added to queue · Hana ni Natte".to_owned(),
             until: std::time::Instant::now() + Duration::from_secs(5),
         });
-        let description = embed_json(&view)["description"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        assert!(description.contains("\n\n-# Added to queue · Hana ni Natte"));
-        assert!(!description.contains('✓') && !description.contains('✕'));
-        assert!(description.starts_with("Type a song name"));
+        let after = embed_json(&view);
+        assert_eq!(after["footer"]["text"], "Added to queue · Hana ni Natte");
+        assert_eq!(after["description"], before["description"]);
+
+        let mut idle = sample(None, false);
+        idle.flash = view.flash.clone();
+        assert_eq!(embed_json(&idle)["footer"]["text"], "Added to queue · Hana ni Natte");
     }
 
     #[test]
@@ -1643,7 +1710,7 @@ mod tests {
             ("paused", sample(Some(current(Some("dQw4w9WgXcQ"))), true)),
         ];
         for (label, view) in cases {
-            let (embed, rows) = render(&view);
+            let (embed, rows) = render(&view, Kind::Dedicated);
             let embed = serde_json::to_value(&embed).expect("embed");
             println!("\n=== {label} ===");
             println!("author:      {}", embed["author"]["name"].as_str().unwrap_or(""));
@@ -1664,18 +1731,26 @@ mod tests {
 
     #[test]
     fn no_decorative_glyphs_in_the_text() {
-        // The idle card is signed by the footer alone, so it carries no author.
+        // The idle card carries no author line.
         let idle = embed_json(&sample(None, false));
         assert!(idle.get("author").is_none());
-        assert_eq!(idle["footer"]["text"], "Tayama");
 
-        let playing = embed_json(&sample(Some(current(None)), false));
-        assert_eq!(playing["author"]["name"], "Now Playing");
+        let mut playing = sample(Some(current(None)), false);
+        playing.looping = true;
+        playing.autoplay = true;
+        assert_eq!(embed_json(&playing)["author"]["name"], "Now Playing");
         let paused = embed_json(&sample(Some(current(None)), true));
         assert_eq!(paused["author"]["name"], "Paused");
 
-        let rendered = serde_json::to_string(&playing).expect("json");
-        assert!(!rendered.contains('♪'), "the notes glyph is gone");
+        // Nothing outside plain letters, digits and the few marks the layout uses.
+        let rendered = serde_json::to_string(&embed_json(&playing)).expect("json")
+            + &serde_json::to_string(&rows_json(&playing)).expect("json");
+        for character in rendered.chars() {
+            assert!(
+                character.is_ascii() || matches!(character, '·' | '…' | FILLED | super::EMPTY),
+                "unexpected {character:?}"
+            );
+        }
     }
 
     #[test]
@@ -1688,31 +1763,33 @@ mod tests {
             action_kind("panel:autoplay", "0"),
             Some(super::Action::Autoplay)
         ));
+        assert!(matches!(
+            action_kind("panel:shuffle", "0"),
+            Some(super::Action::Shuffle)
+        ));
         assert!(action_kind("panel:jump", "loud").is_none());
         assert!(action_kind("panel:nonsense", "1").is_none());
     }
 
     #[test]
-    fn footer_reports_the_modes() {
+    fn footer_names_only_the_modes_that_are_on() {
         let mut view = sample(Some(current(None)), false);
         view.autoplay = true;
-        assert_eq!(
-            embed_json(&view)["footer"]["text"],
-            "Tayama · Loop off · Autoplay on"
-        );
+        assert_eq!(embed_json(&view)["footer"]["text"], "Autoplay");
+        view.looping = true;
+        assert_eq!(embed_json(&view)["footer"]["text"], "Repeat · Autoplay");
     }
 
     #[test]
-    fn autoplay_lights_up_the_infinity_button() {
+    fn active_modes_light_up() {
         let mut view = sample(Some(current(None)), false);
         view.autoplay = true;
         let rows = rows_json(&view);
         // Primary (1) when enabled, Secondary (2) when off.
-        assert_eq!(rows[1]["components"][1]["style"], serde_json::json!(1));
-        assert_eq!(
-            rows[1]["components"][1]["emoji"]["name"],
-            serde_json::json!("♾️")
-        );
+        assert_eq!(rows[1]["components"][0]["style"], serde_json::json!(1));
+        assert_eq!(rows[0]["components"][4]["style"], serde_json::json!(2));
+        view.looping = true;
+        assert_eq!(rows_json(&view)[0]["components"][4]["style"], serde_json::json!(1));
     }
 
     #[test]
