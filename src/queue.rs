@@ -45,6 +45,49 @@ type Queues = DashMap<GuildId, Arc<GuildState>>;
 
 static QUEUES: LazyLock<Queues> = LazyLock::new(DashMap::new);
 
+/// Album art by video id, `None` when the lookup found none. The next track's
+/// cover is fetched while the current one plays, so the card never shows a
+/// placeholder in the wrong shape first.
+static COVERS: LazyLock<DashMap<String, Option<String>>> = LazyLock::new(DashMap::new);
+/// Plenty for every queue's next track; the cache is simply dropped past it.
+const COVERS_KEPT: usize = 256;
+
+/// The cover, if it has been looked up already.
+pub fn cached_cover(video_id: &str) -> Option<String> {
+    COVERS.get(video_id).and_then(|cover| cover.clone())
+}
+
+async fn cover_for(video_id: &str) -> Option<String> {
+    if let Some(cover) = COVERS.get(video_id) {
+        return cover.clone();
+    }
+    let cover = ytmusic::cover(video_id).await.unwrap_or_else(|err| {
+        debug!(%video_id, error = %err, "no cover");
+        None
+    });
+    if COVERS.len() >= COVERS_KEPT {
+        COVERS.clear();
+    }
+    COVERS.insert(video_id.to_owned(), cover.clone());
+    cover
+}
+
+/// Look up the cover of whatever plays next, in the background.
+async fn prefetch_next_cover(guild_id: GuildId) {
+    let next = {
+        let state = state_for(guild_id);
+        let queue = state.queue.lock().await;
+        queue.front().and_then(|track| track.source.video_id().map(str::to_owned))
+    };
+    if let Some(video_id) = next
+        && !COVERS.contains_key(&video_id)
+    {
+        tokio::spawn(async move {
+            cover_for(&video_id).await;
+        });
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Source {
     File(String),
@@ -291,7 +334,16 @@ pub async fn drop_proxy(guild_id: GuildId) {
 }
 
 pub async fn enqueue(guild_id: GuildId, track: Queued) {
-    state_for(guild_id).queue.lock().await.push_back(track);
+    let first = {
+        let state = state_for(guild_id);
+        let mut queue = state.queue.lock().await;
+        queue.push_back(track);
+        queue.len() == 1
+    };
+    // The track that plays next: have its cover ready before it starts.
+    if first {
+        prefetch_next_cover(guild_id).await;
+    }
 }
 
 /// Insert tracks ahead of everything already waiting, keeping their order.
@@ -304,6 +356,8 @@ pub async fn enqueue_front(guild_id: GuildId, tracks: Vec<Queued>) {
     for track in tracks.into_iter().rev() {
         queue.push_front(track);
     }
+    drop(queue);
+    prefetch_next_cover(guild_id).await;
 }
 
 fn position_error(len: usize) -> String {
@@ -705,14 +759,11 @@ async fn build_input(track: &Queued) -> Result<Prepared, String> {
             proxy: None,
         }),
         Source::Youtube(video_id) => {
-            // The cover is looked up alongside the stream, so it costs no time;
-            // without it the panel falls back to the video's own thumbnail.
-            let (resolved, cover) = tokio::join!(resolve::resolve(video_id), ytmusic::cover(video_id));
+            // Usually prefetched; otherwise looked up alongside the stream, so
+            // it costs no time. Without it the panel falls back to the video's
+            // own thumbnail.
+            let (resolved, cover) = tokio::join!(resolve::resolve(video_id), cover_for(video_id));
             let resolved = resolved.map_err(|err| format!("resolve {video_id}: {err}"))?;
-            let cover = cover.unwrap_or_else(|err| {
-                debug!(%video_id, error = %err, "no cover");
-                None
-            });
             let stream = proxy::Proxy::start(
                 resolved.url.clone(),
                 resolved.mime.clone(),
@@ -804,7 +855,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             requester: track.requester.clone(),
             video_id: track.source.video_id().map(str::to_owned),
             wide: None,
-            cover: None,
+            cover: track.source.video_id().and_then(cached_cover),
         });
 
         match build_input(&track).await {
@@ -873,6 +924,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                 // Replacing the slot drops the previous proxy, closing its listener.
                 *state.proxy.lock().await = prepared.proxy;
                 info!(%guild_id, source = ?track.source, title = %prepared.title, "now playing");
+                prefetch_next_cover(guild_id).await;
                 return;
             }
             Err(err) => {

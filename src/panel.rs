@@ -1005,7 +1005,7 @@ async fn view(guild_id: GuildId) -> View {
                     requester: next.requester.clone(),
                     video_id: next.source.video_id().map(str::to_owned),
                     wide: None,
-                    cover: None,
+                    cover: next.source.video_id().and_then(queue::cached_cover),
                 }),
                 true,
             ),
@@ -1063,14 +1063,14 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
                 .title(truncate(&current.title, 80))
                 .description(now_playing(view, current));
             if let Some(video_id) = &current.video_id {
-                embed = embed
-                    .url(watch_url(video_id))
-                    .image(
-                        current
-                            .cover
-                            .clone()
-                            .unwrap_or_else(|| cover(video_id, current.wide)),
-                    );
+                embed = embed.url(watch_url(video_id));
+                // While loading, an unknown cover is left out rather than
+                // guessed: a placeholder in the wrong shape would jump.
+                match (&current.cover, view.loading) {
+                    (Some(art), _) => embed = embed.image(art.clone()),
+                    (None, false) => embed = embed.image(cover(video_id, current.wide)),
+                    (None, true) => {}
+                }
             }
         }
         None => {
