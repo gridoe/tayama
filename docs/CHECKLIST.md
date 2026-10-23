@@ -219,7 +219,7 @@ panel):
       is queued. It sits above the buttons.
 - [ ] Click the jump menu right after a track change: it plays the track named in
       the menu, not whatever has since moved into that position.
-- [ ] The clock advances about every 3 seconds while playing.
+- [ ] The clock advances about every 5 seconds while playing.
 - [ ] The buttons and jump menu remain after several clock ticks (progress edits
       no longer resend unchanged components).
 - [ ] Idle and paused states do not produce constant edits.

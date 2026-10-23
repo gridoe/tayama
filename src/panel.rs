@@ -38,15 +38,15 @@ const EMPTY: char = '─';
 
 /// How often the reconciler looks at every panel.
 const TICK: Duration = Duration::from_secs(1);
-/// Progress is rendered in 3 s steps: still visibly running, while using
+/// Progress is rendered in 5 s steps: still visibly running, while using
 /// less than the clock's share of Discord's edit budget, so a button press or
 /// a track change usually finds an edit free straight away.
-const POSITION_QUANTUM: u64 = 3;
+const POSITION_QUANTUM: u64 = 5;
 /// Never edit the same message faster than this. The progress itself only
-/// changes every three seconds; the slightly shorter gap lets the tick that
+/// changes every five seconds; the slightly shorter gap lets the tick that
 /// lands on that boundary send, while a slow retry is still measured from
 /// completion so it cannot walk back into the cooldown.
-const MIN_EDIT_GAP: Duration = Duration::from_millis(2500);
+const MIN_EDIT_GAP: Duration = Duration::from_millis(4500);
 /// Action-driven edits may bypass the reconciler gap, but not this floor.
 const FORCE_GAP: Duration = Duration::from_secs(2);
 /// Discord allows about five edits per five seconds per channel; three leaves
@@ -60,7 +60,7 @@ const EDIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// takes about 300 ms.
 const CLOCK_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Each dropped clock edit doubles the clock's gap up to this, and each edit
-/// that goes straight through shortens it again. Once a message has been
+/// that goes straight through shortens it again, back down to `MIN_EDIT_GAP`. Once a message has been
 /// edited for a while, Discord allows it about one edit every six seconds.
 const MAX_CLOCK_GAP: Duration = Duration::from_secs(15);
 const CLOCK_RECOVERY: Duration = Duration::from_millis(500);
