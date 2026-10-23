@@ -123,7 +123,6 @@ The panel has buttons for the same things, and they follow DJ mode too:
 
 | Button | What it does |
 |---|---|
-| Shuffle | Shuffles the queue, like `/shuffle` |
 | Previous | Previous track |
 | Play / Pause | Pause and resume |
 | Next | Next track |

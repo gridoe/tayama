@@ -199,12 +199,12 @@ panel):
 
 ## 9. Panel controls and refresh
 
-- [ ] The first start logs `panel icons ready` with `uploaded=8`; later starts
-      log `found=8 uploaded=0`.
+- [ ] Starts log `panel icons ready` with `found=7 uploaded=0` (the first start
+      on a new application uploads them).
 - [ ] Every button is grey with a white icon; repeat and autoplay turn blue when
       on. No emoji anywhere on the panel.
-- [ ] Shuffle, previous, play/pause, next, repeat, autoplay and stop all work.
-      Shuffle is dimmed with fewer than two queued tracks.
+- [ ] Two even rows of three icon buttons: previous, play/pause, next; repeat,
+      autoplay, stop. All of them work.
 - [ ] The card is red while playing and grey when paused or idle; the author line
       reads Now Playing, Paused or Loading.
 - [ ] The bar line shows elapsed time on the left and remaining time, as `-2:24`,

@@ -1186,18 +1186,20 @@ fn components(view: &View) -> Vec<CreateActionRow> {
         ("pause", "Pause")
     };
 
+    // Two rows of three icon-only buttons: Discord sizes a button to its
+    // content and aligns rows on the left, so equal rows are what keep the
+    // panel even.
     let mut rows = vec![
         CreateActionRow::Buttons(vec![
-            control("panel:shuffle", "shuffle", "Shuffle", ButtonStyle::Secondary, view.queue.len() < 2),
             control("panel:prev", "previous", "Previous", ButtonStyle::Secondary, idle),
             control("panel:toggle", toggle_icon, toggle_label, ButtonStyle::Secondary, idle),
             control("panel:next", "next", "Next", ButtonStyle::Secondary, idle),
-            control("panel:loop", "repeat", "Repeat", mode(view.looping), idle),
         ]),
         CreateActionRow::Buttons(vec![
+            control("panel:loop", "repeat", "Repeat", mode(view.looping), idle),
             // A setting, not a transport control: usable even when idle.
-            labelled("panel:autoplay", "autoplay", "Autoplay", mode(view.autoplay), false),
-            labelled("panel:stop", "stop", "Stop", ButtonStyle::Secondary, idle),
+            control("panel:autoplay", "autoplay", "Autoplay", mode(view.autoplay), false),
+            control("panel:stop", "stop", "Stop", ButtonStyle::Secondary, idle),
         ]),
     ];
 
@@ -1248,15 +1250,6 @@ fn control(id: &str, icon: &str, label: &str, style: ButtonStyle, disabled: bool
     }
 }
 
-/// A control that carries its name next to the icon.
-fn labelled(id: &str, icon: &str, label: &str, style: ButtonStyle, disabled: bool) -> CreateButton {
-    let button = CreateButton::new(id).style(style).disabled(disabled).label(label);
-    match icons::icon(icon) {
-        Some(emoji) => button.emoji(emoji),
-        None => button,
-    }
-}
-
 fn bar(position: Duration, duration: Duration) -> String {
     let total = duration.as_secs().max(1);
     let played = position.as_secs().min(total);
@@ -1286,7 +1279,6 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 enum Action {
-    Shuffle,
     Prev,
     Toggle,
     Next,
@@ -1298,7 +1290,6 @@ enum Action {
 
 fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Action> {
     match custom_id {
-        "panel:shuffle" => Some(Action::Shuffle),
         "panel:prev" => Some(Action::Prev),
         "panel:toggle" => Some(Action::Toggle),
         "panel:next" => Some(Action::Next),
@@ -1317,7 +1308,6 @@ fn action_for(custom_id: &str, kind: &ComponentInteractionDataKind) -> Option<Ac
 
 async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
     match action {
-        Action::Shuffle => actions::shuffle(guild_id).await.map(|_| "Shuffled".to_owned()),
         Action::Prev => match queue::back(guild_id).await {
             Some(title) => Ok(format!("Playing previous · {title}")),
             None => Err("There is nothing to go back to.".to_owned()),
@@ -1473,14 +1463,14 @@ mod tests {
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(2));
         let transport = rows[0]["components"].as_array().expect("transport");
-        assert_eq!(transport.len(), 5);
+        assert_eq!(transport.len(), 3);
         // Idle dims the controls instead of hiding them, so the card never reflows.
         assert!(transport.iter().all(|button| button["disabled"] == true));
         let modes = rows[1]["components"].as_array().expect("modes");
-        assert_eq!(modes.len(), 2);
+        assert_eq!(modes.len(), 3, "rows of equal length keep the panel even");
         // Autoplay is a setting and stays usable while idle.
-        assert_eq!(modes[0]["custom_id"], "panel:autoplay");
-        assert_eq!(modes[0]["disabled"], false);
+        assert_eq!(modes[1]["custom_id"], "panel:autoplay");
+        assert_eq!(modes[1]["disabled"], false);
     }
 
     #[test]
@@ -1515,15 +1505,14 @@ mod tests {
     fn buttons_fall_back_to_their_names_without_icons() {
         // No icons were uploaded in a test run.
         let rows = rows_json(&sample(Some(current(None)), true));
-        let labels: Vec<&str> = rows[0]["components"]
+        let labels: Vec<&str> = rows
             .as_array()
-            .expect("transport")
+            .expect("rows")
             .iter()
+            .flat_map(|row| row["components"].as_array().expect("buttons"))
             .map(|button| button["label"].as_str().unwrap_or_default())
             .collect();
-        assert_eq!(labels, ["Shuffle", "Previous", "Play", "Next", "Repeat"]);
-        assert_eq!(rows[1]["components"][0]["label"], "Autoplay");
-        assert_eq!(rows[1]["components"][1]["label"], "Stop");
+        assert_eq!(labels, ["Previous", "Play", "Next", "Repeat", "Autoplay", "Stop"]);
         assert!(!serde_json::to_string(&rows).expect("json").contains("\"emoji\""));
     }
 
@@ -1638,13 +1627,11 @@ mod tests {
             Some(2),
             "one queued track leaves no jump menu"
         );
-        assert_eq!(rows[0]["components"][0]["disabled"], true, "nothing to shuffle");
 
         view.queue.push(second);
         view.queue_len = 2;
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
-        assert_eq!(rows[0]["components"][0]["disabled"], false);
         let menu = &rows[2]["components"][0];
         assert_eq!(menu["custom_id"], "panel:jump");
         assert_eq!(menu["options"].as_array().map(Vec::len), Some(2));
@@ -1763,10 +1750,7 @@ mod tests {
             action_kind("panel:autoplay", "0"),
             Some(super::Action::Autoplay)
         ));
-        assert!(matches!(
-            action_kind("panel:shuffle", "0"),
-            Some(super::Action::Shuffle)
-        ));
+
         assert!(action_kind("panel:jump", "loud").is_none());
         assert!(action_kind("panel:nonsense", "1").is_none());
     }
@@ -1786,10 +1770,10 @@ mod tests {
         view.autoplay = true;
         let rows = rows_json(&view);
         // Primary (1) when enabled, Secondary (2) when off.
-        assert_eq!(rows[1]["components"][0]["style"], serde_json::json!(1));
-        assert_eq!(rows[0]["components"][4]["style"], serde_json::json!(2));
+        assert_eq!(rows[1]["components"][1]["style"], serde_json::json!(1));
+        assert_eq!(rows[1]["components"][0]["style"], serde_json::json!(2));
         view.looping = true;
-        assert_eq!(rows_json(&view)[0]["components"][4]["style"], serde_json::json!(1));
+        assert_eq!(rows_json(&view)[1]["components"][0]["style"], serde_json::json!(1));
     }
 
     #[test]

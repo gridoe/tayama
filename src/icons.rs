@@ -13,8 +13,7 @@ use tracing::{info, warn};
 
 const PREFIX: &str = "tayama_";
 
-const ICONS: [(&str, &[u8]); 8] = [
-    ("shuffle", include_bytes!("../assets/icons/shuffle.png")),
+const ICONS: [(&str, &[u8]); 7] = [
     ("previous", include_bytes!("../assets/icons/previous.png")),
     ("play", include_bytes!("../assets/icons/play.png")),
     ("pause", include_bytes!("../assets/icons/pause.png")),
