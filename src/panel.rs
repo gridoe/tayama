@@ -1217,10 +1217,15 @@ fn components(view: &View) -> Vec<CreateActionRow> {
                 option
             })
             .collect();
-        rows.push(CreateActionRow::SelectMenu(
-            CreateSelectMenu::new("panel:jump", CreateSelectMenuKind::String { options })
-                .placeholder("Up Next"),
-        ));
+        // Above the buttons, between them and the card: a menu that is
+        // opened by mistake does nothing, a button pressed by mistake does.
+        rows.insert(
+            0,
+            CreateActionRow::SelectMenu(
+                CreateSelectMenu::new("panel:jump", CreateSelectMenuKind::String { options })
+                    .placeholder("Up Next"),
+            ),
+        );
     }
 
     rows
@@ -1602,8 +1607,8 @@ mod tests {
         // A queue worth jumping into gets its own menu.
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
-        assert_eq!(rows[2]["components"][0]["placeholder"], "Up Next");
-        assert_eq!(rows[2]["components"][0]["options"][0]["description"], "Artist · 2:00");
+        assert_eq!(rows[0]["components"][0]["placeholder"], "Up Next", "the menu comes first");
+        assert_eq!(rows[0]["components"][0]["options"][0]["description"], "Artist · 2:00");
 
         view.queue.truncate(2);
         view.queue_len = 2;
@@ -1641,7 +1646,7 @@ mod tests {
         view.queue_len = 2;
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
-        let menu = &rows[2]["components"][0];
+        let menu = &rows[0]["components"][0];
         assert_eq!(menu["custom_id"], "panel:jump");
         assert_eq!(menu["options"].as_array().map(Vec::len), Some(2));
         assert_eq!(menu["options"][0]["label"], "Next");

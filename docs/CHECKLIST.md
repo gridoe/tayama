@@ -212,7 +212,7 @@ panel):
 - [ ] Up Next shows three tracks, one line each (`Title - Artist · 2:31`), then
       "and N more".
 - [ ] The jump menu is absent with one queued track and works once a second track
-      is queued.
+      is queued. It sits above the buttons.
 - [ ] Click the jump menu right after a track change: it plays the track named in
       the menu, not whatever has since moved into that position.
 - [ ] The clock advances about every 2 seconds while playing.
