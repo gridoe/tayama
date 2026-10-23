@@ -2,11 +2,11 @@
 name = "tayama"
 version = "0.1.0"
 edition = "2024"
-description = "A small, native Discord music bot for YouTube Music"
+description = "A very small Discord music bot with its own channel"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/gridoe/tayama"
 readme = "README.md"
-keywords = ["discord", "music-bot", "youtube-music", "songbird"]
+keywords = ["discord", "music-bot", "songbird", "lightweight"]
 categories = ["multimedia::audio"]
 publish = false
 

@@ -1,18 +1,18 @@
 <h1 align="center">tayama</h1>
 
-<p align="center">A small, native Discord music bot for YouTube Music.</p>
+<p align="center">A very small Discord music bot with its own channel.</p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="Licence: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/runs%20on-Linux%20aarch64%20%7C%20x86__64-lightgrey" alt="Runs on: Linux aarch64 and x86_64">
 </p>
 
-tayama is a Discord music bot written in Rust. It is one process: no Lavalink, no Java, no Node, no ffmpeg and no yt-dlp. It talks to YouTube through the same internal API the apps use, and sends the Opus audio YouTube serves straight to Discord without re-encoding it.
+tayama is a Discord music bot written in Rust. It is one process: no Lavalink, no Java, no Node, no ffmpeg and no yt-dlp, and it sends Opus audio straight to Discord without re-encoding it.
 
 It was written to replace a Node.js and Lavalink stack on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
 
-- Plays YouTube and YouTube Music links, playlists and albums, Spotify links (matched on YouTube Music), direct audio URLs and uploaded audio files, and searches by name.
-- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay from the YouTube Music radio.
+- Plays links, playlists and albums, Spotify links, direct audio URLs and uploaded audio files, and searches by name.
+- A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks.
 - Memory use is about 15 MB while playing and 9 to 11 MB idle, on the Pi. The stripped aarch64 binary is about 15 MB.
 - Saved playlists, a DJ role, stay-in-voice, and per-server settings that survive a restart.
 
@@ -92,7 +92,7 @@ Answers appear for a few seconds inside the panel instead of as new messages.
 | Command | What it does |
 |---|---|
 | `/play`, `/next` | Queue a song name, a link or a playlist, at the end or next in line. |
-| `/search` | Search YouTube Music and pick a result from a menu. |
+| `/search` | Search and pick a result from a menu. |
 | `/pause`, `/resume`, `/skip`, `/back`, `/stop` | Playback. `/stop` also clears the queue. |
 | `/queue`, `/nowplaying` | What is playing and what comes next. |
 | `/remove`, `/move`, `/skipto`, `/clear`, `/shuffle` | Edit the queue. `/skipto` keeps the tracks it skips over. |
@@ -106,9 +106,9 @@ Answers appear for a few seconds inside the panel instead of as new messages.
 
 The bot joins whoever asks for a song, and leaves after fifteen minutes alone unless `/stay` is on.
 
-A playlist or album link queues its first 50 tracks. A `watch?v=…&list=…` link starts at that video and carries on down the list. Spotify tracks, albums and playlists are read from Spotify's public embed page, with no API key, and each track is matched on YouTube Music.
+A playlist or album link queues its first 50 tracks. A `watch?v=…&list=…` link starts at that video and carries on down the list. Spotify tracks, albums and playlists are read from Spotify's public embed page, with no API key, and each track is matched by search.
 
-Autoplay continues with the YouTube Music radio for the last track when the queue runs out, ten tracks at a time.
+Autoplay continues with tracks related to the last one when the queue runs out, ten at a time.
 
 ### Where the data lives
 
@@ -116,7 +116,7 @@ Autoplay continues with the YouTube Music radio for the last track when the queu
 
 The queue itself is in memory and does not survive a restart.
 
-The bot connects to Discord, to YouTube for streams and lookups, to Spotify's embed page when given a Spotify link, and to whatever host a direct audio URL names. It sends nothing anywhere else.
+The bot connects to Discord, to the service a track or search comes from, to Spotify's embed page when given a Spotify link, and to whatever host a direct audio URL names. It sends nothing anywhere else.
 
 ## Status
 
@@ -128,10 +128,10 @@ The project is before 1.0 and changes when the bot needs something.
 | Linux x86_64 | Builds, tests and the probes run here; not used as a service |
 | Windows, macOS | Not tried |
 
-- YouTube changes its internal API without notice. A change can break playback or search until the request in `src/resolve.rs` or `src/ytmusic.rs` is updated.
+- The upstream API changes without notice. A change can break playback or search until `src/resolve.rs` or `src/ytmusic.rs` is updated.
 - Discord's newer message components (containers, separators) are not in a released serenity yet, so the panel is an embed with buttons.
 - One panel channel per server.
-- Spotify matching goes through YouTube Music search, so obscure or region-locked tracks can be missed, and private playlists do not resolve.
+- Spotify matching goes through search, so obscure or region-locked tracks can be missed, and private playlists do not resolve.
 
 [docs/CHECKLIST.md](docs/CHECKLIST.md) is a manual pass through every command, for after a deploy. [docs/RESULTS.md](docs/RESULTS.md) has the measurements on the Pi, from the first build to the current one.
 
@@ -144,12 +144,12 @@ cargo clippy --all-targets
 scripts/cross-build.sh       # aarch64 build for the Pi
 ```
 
-The `examples/` directory has probes that call the live services without Discord, which is the quickest way to tell whether YouTube has changed something:
+The `examples/` directory has probes that call the live services without Discord, which is the quickest way to tell whether something upstream has changed:
 
 ```sh
 cargo run --example search_probe -- "hana ni natte"
-cargo run --example resolve_probe -- "https://music.youtube.com/watch?v=voAu0YRWUNE"
-cargo run --example playlist_probe -- "https://music.youtube.com/playlist?list=OLAK5uy_…"
+cargo run --example resolve_probe -- "<track link>"
+cargo run --example playlist_probe -- "<playlist link>"
 cargo run --example radio_probe -- voAu0YRWUNE
 cargo run --example spotify_probe -- "https://open.spotify.com/track/…"
 ```
@@ -159,12 +159,12 @@ The bot is built with:
 - [`serenity`](https://github.com/serenity-rs/serenity) for the gateway and [`songbird`](https://github.com/serenity-rs/songbird) for voice, including Discord's DAVE end-to-end encryption
 - [`symphonia`](https://github.com/pdeljanov/Symphonia) to demux WebM and Ogg, so Opus passes through untouched, and to decode uploads
 - libopus, built in through `opus2`
-- YouTube's own `player` endpoint for streams, and hand-written calls to YouTube Music's InnerTube API for search, radio and playlists
+- Hand-written API calls for streams, search, related tracks and playlists, with no external resolver
 - `tokio` and `reqwest` with `rustls`, one HTTP client and one TLS stack for the whole process
 
 ### How playback works
 
-A track is resolved by asking YouTube's `player` endpoint as the visionOS client, which answers with direct stream URLs. Those URLs are throttled when read in one long request, so `src/proxy.rs` serves each one from a local port and reads YouTube in 1 MiB ranges, passing bytes on as they arrive. songbird reads from that port. A URL that expires mid-track is resolved again and the same range retried.
+A track is resolved to a direct stream URL. Those URLs are throttled when read in one long request, so `src/proxy.rs` serves each one from a local port and reads upstream in 1 MiB ranges, passing bytes on as they arrive. songbird reads from that port. A URL that expires mid-track is resolved again and the same range retried.
 
 | File | Role |
 |---|---|
@@ -173,21 +173,21 @@ A track is resolved by asking YouTube's `player` endpoint as the visionOS client
 | `src/queue.rs` | Per-server queue, history, starting the next track |
 | `src/actions.rs` | Behaviour shared by commands, typed requests and the panel |
 | `src/resolve.rs`, `src/proxy.rs` | Stream resolution and the range proxy |
-| `src/ytmusic.rs` | Search, radio and playlists over InnerTube |
+| `src/ytmusic.rs` | Search, related tracks and playlists |
 | `src/spotify.rs` | Spotify links through the public embed page |
 | `src/settings.rs`, `src/playlists.rs` | The two JSON files, read once and kept in memory |
 | `src/permissions.rs`, `src/voice.rs`, `src/attachments.rs`, `src/stats.rs` | Roles, leaving empty channels, uploads, RSS and CPU logging |
 
 ## Credits
 
-- **[`ytmusic-rs`](https://github.com/sonorahq/ytmusic-rs)**: asking YouTube's `player`
-  endpoint as the visionOS client, and retrying with the visitor id a refusal issues.
-- **[refryt](https://github.com/gridoe/refryt)**: the same author's YouTube Music desktop
+- **[`ytmusic-rs`](https://github.com/sonorahq/ytmusic-rs)**: the stream resolver approach,
+  and retrying with the visitor id a refusal issues.
+- **[refryt](https://github.com/gridoe/refryt)**: the same author's desktop music
   client, where that resolver was first used, and the reason this bot plays without yt-dlp.
-- **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the WEB_REMIX client version
-  scheme and the songs-only search filter.
+- **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the client version scheme and the
+  songs-only search filter.
 - **[youtui](https://github.com/nick42d/youtui)**: `ytmapi-rs`, which the bot used for
-  YouTube Music lookups before they were written by hand.
+  lookups before they were written by hand.
 - **[serenity](https://github.com/serenity-rs/serenity)**,
   **[songbird](https://github.com/serenity-rs/songbird)** and
   **[Symphonia](https://github.com/pdeljanov/Symphonia)**: everything between the bot and
@@ -196,9 +196,9 @@ A track is resolved by asking YouTube's `player` endpoint as the visionOS client
 
 ## See also
 
-**[refryt](https://github.com/gridoe/refryt)** is a native YouTube Music client for Linux,
+**[refryt](https://github.com/gridoe/refryt)** is a native desktop music client for Linux,
 Windows and macOS, also written in Rust, by the same author. It is where most of what
-tayama knows about YouTube was worked out first.
+tayama knows about streaming was worked out first.
 
 ## Licence
 
