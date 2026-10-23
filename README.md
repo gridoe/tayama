@@ -21,7 +21,7 @@ It was written to replace a Node.js bot running on Lavalink, on an Orange Pi wit
 
 ## Install
 
-There are no prebuilt binaries; it builds from source. With Docker, nothing else is needed. Without it, the build needs Rust 1.88 or newer, CMake and a C compiler, since libopus is compiled in. The finished binary needs nothing extra on the host.
+There are no prebuilt binaries; it builds from source. With Docker, nothing else is needed. Without it, the build needs Rust 1.89 or newer, CMake and a C compiler, since libopus is compiled in. The finished binary needs nothing extra on the host.
 
 ### Discord application
 
@@ -30,10 +30,10 @@ There are no prebuilt binaries; it builds from source. With Docker, nothing else
 3. Invite it with this link, putting the application ID from the General Information page in place of `YOUR_APP_ID`:
 
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot+applications.commands&permissions=3238928
+   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot+applications.commands&permissions=2251799816924176
    ```
 
-   That asks for View Channels, Send Messages, Embed Links, Read Message History, Manage Messages (to keep the panel channel clean and pin the panel), Manage Channels (for `/setup` to create its channel), Connect and Speak.
+   That asks for View Channels, Send Messages, Embed Links, Read Message History, Manage Messages (to keep the panel channel clean), Pin Messages (for the panel), Manage Channels (for `/setup` to create its channel), Connect and Speak.
 
 Commands register per server when the bot starts or joins one, so they appear straight away.
 
