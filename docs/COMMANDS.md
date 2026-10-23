@@ -1,0 +1,131 @@
+# Commands
+
+tayama takes commands two ways: slash commands, which work in any channel, and plain messages typed into its own channel, set up with `/setup`.
+
+Two kinds of limit apply to both:
+
+- **Allowed roles.** If `ALLOWED_ROLES` is set, only members with one of those roles can use the bot at all. Administrators always can.
+- **DJ mode.** With a DJ role set and DJ mode on, only that role and administrators can change playback. Commands marked **DJ** below are the ones it limits. Requests, searches, `/queue` and `/nowplaying` stay open to everyone.
+
+Positions are counted from 1, as `/queue` numbers them, so `1` is the next track.
+
+## Slash commands
+
+Options are given as `name:value`. Optional ones are in square brackets.
+
+### Playing
+
+| Command | What it does |
+|---|---|
+| `/play source:` | Queues a song name, a link, a playlist or album link, a Spotify link or a direct audio URL. A name plays the best match. Joins your voice channel if the bot is not in one. |
+| `/next source:` | The same as `/play`, but puts it ahead of everything already queued. |
+| `/search query:` | Shows the top ten results in a menu. Picking one queues it. |
+| `/pause` | Pauses the current track. **DJ** |
+| `/resume` | Carries on from where it paused. **DJ** |
+| `/skip` | Skips to the next track. **DJ** |
+| `/back` | Plays the previous track again. **DJ** |
+| `/stop` | Stops playback and clears the queue. Autoplay does not start afterwards. **DJ** |
+| `/seek position:` | Jumps within the track: `1:30`, `90`, or `+15` and `-15` from where it is now. **DJ** |
+| `/loop` | Turns looping of the current track on or off. **DJ** |
+| `/volume percent:` | Sets the volume, 0 to 200. It stays set for the next tracks. **DJ** |
+
+A playlist or album link queues its first 50 tracks. A link to a video inside a playlist starts at that video and carries on down the list.
+
+### The queue
+
+| Command | What it does |
+|---|---|
+| `/queue` | Shows what is playing and the next ten tracks. |
+| `/nowplaying` | Shows the current track, its position and the volume. |
+| `/remove position:` | Takes one track out of the queue. **DJ** |
+| `/move from: to:` | Moves a track to a new position. **DJ** |
+| `/skipto position:` | Plays that track now. The tracks it skips over stay queued behind it. **DJ** |
+| `/clear` | Empties the queue but lets the current track finish. **DJ** |
+| `/shuffle` | Shuffles the queue. **DJ** |
+| `/jumpsongs [enabled:]` | Whether a jump from the panel's menu drops the tracks in between (on by default) or keeps them, like `/skipto`. Leave the option out to flip it. **DJ** |
+
+### Saved playlists
+
+Saved per server, up to 200 tracks each, and kept across restarts.
+
+| Command | What it does |
+|---|---|
+| `/playlist save name:` | Saves the current queue under a name, or replaces a playlist with that name. |
+| `/playlist add name: [track:]` | Adds a song, link or playlist to a saved playlist. Without `track:` it adds what is playing. |
+| `/playlist play name:` | Queues a saved playlist. |
+| `/playlist show name:` | Lists the first fifteen tracks of a playlist. |
+| `/playlist list` | Lists this server's saved playlists. |
+| `/playlist delete name:` | Deletes a saved playlist. |
+
+### Voice
+
+| Command | What it does |
+|---|---|
+| `/join` | Joins your voice channel. |
+| `/leave` | Stops, clears the queue, turns `/stay` off and leaves. **DJ** |
+| `/stay [enabled:]` | Keeps the bot in its voice channel after everyone leaves, and brings it back after a restart. Leave the option out to flip it. **DJ** |
+
+Without `/stay`, the bot leaves after fifteen minutes alone in a channel. It never joins a channel by itself.
+
+### Server settings
+
+These need the Manage Server permission.
+
+| Command | What it does |
+|---|---|
+| `/setup [channel:] [name:]` | Creates a `#music` channel with the pinned panel, or adopts an existing text channel with `channel:`. `name:` names the new channel. Running it again repairs the panel. |
+| `/teardown [delete_channel:]` | Removes the panel and stops managing the channel. `delete_channel:true` deletes the channel as well. |
+| `/djrole [role:]` | Sets the DJ role and turns DJ mode on. Without `role:` it clears the role and turns DJ mode off. |
+| `/djmode [enabled:]` | Turns DJ mode on or off and keeps the role. Leave the option out to flip it. |
+| `/requestchannel [channel:]` | The older setup, without a panel: plain messages in that channel are queued as songs. Without `channel:` it clears it. Not available while a panel is set up. |
+
+## Channel commands
+
+These are typed as ordinary messages in the bot's channel: the one `/setup` made, or the one set with `/requestchannel`. They need `ENABLE_TEXT_REQUESTS=true` and the Message Content intent. Each message is deleted once it has been handled. The answer shows for a few seconds inside the panel, or, without a panel, as a message that deletes itself after ten seconds.
+
+### Requests
+
+| Type | What happens |
+|---|---|
+| `a song name` | Queues the best match. |
+| `a link` | Queues the track, playlist, album or Spotify link, as `/play` does. |
+| `!a song name` | Posts a menu with the top ten results to pick from. It disappears after 90 seconds, or when you search again. |
+| An audio file | Upload it to the channel and it is queued under its file name. MP3, M4A, AAC, Ogg, Opus, WAV, FLAC and WebM work. |
+
+One request every five seconds per person. Messages longer than 500 characters are refused.
+
+### Controls
+
+A control is the whole message: `stop` stops, but `stop this train` is searched for as a song.
+
+| Type | Also | What it does |
+|---|---|---|
+| `skip` | `next`, `s` | Skips to the next track. **DJ** |
+| `stop` | | Stops playback and clears the queue. **DJ** |
+| `pause` | | Pauses. **DJ** |
+| `resume` | | Carries on. **DJ** |
+| `loop` | | Turns looping of the current track on or off. **DJ** |
+| `shuffle` | | Shuffles the queue. **DJ** |
+| `jumpsongs` | | Flips whether panel jumps drop the tracks in between. **DJ** |
+| `np` | `nowplaying` | Shows the current track. |
+| `queue` | `q` | Shows how many tracks are queued. |
+| `remove 3` | `rm 3` | Takes the third track out of the queue. **DJ** |
+| `move 1 3` | `mv 1 3` | Moves the first track to third. **DJ** |
+| `skipto 4` | `sk 4` | Plays the fourth track now and keeps the ones before it. **DJ** |
+| `seek 1:30` | `seek +15`, `seek -15` | Jumps within the track. **DJ** |
+
+Controls are not case-sensitive.
+
+### The panel
+
+The pinned panel has buttons for the same things, and they follow DJ mode too:
+
+| Button | What it does |
+|---|---|
+| ⏮️ | Previous track |
+| ⏸️ / ▶️ | Pause and resume |
+| ⏭️ | Next track |
+| 🔁 | Loop the current track |
+| ♾️ | Autoplay: when the queue runs out, carry on with related tracks. Saved per server. |
+| ⏹️ | Stop and clear the queue |
+| Jump menu | Appears once two tracks are queued, and lists the next 25. `/jumpsongs` decides what happens to the tracks it skips. |

@@ -89,6 +89,8 @@ Answers appear for a few seconds inside the panel instead of as new messages.
 
 ### Commands
 
+The full list, with every option, the channel commands and what DJ mode limits, is in [docs/COMMANDS.md](docs/COMMANDS.md).
+
 | Command | What it does |
 |---|---|
 | `/play`, `/next` | Queue a song name, a link or a playlist, at the end or next in line. |
