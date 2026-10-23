@@ -67,7 +67,6 @@ Everything is set through the environment.
 | `TAYAMA_TOKEN` | The bot token. Required. |
 | `ENABLE_TEXT_REQUESTS` | `true` turns on the message intents, typed requests and the panel. |
 | `TAYAMA_DATA_DIR` | Where the settings, playlists and uploads live. Default `/opt/tayama/data`. |
-| `ALLOWED_ROLES` | Comma-separated role ids allowed to use the bot. Empty means everyone. Administrators always pass. |
 | `RUST_LOG` | Log filter, `info` by default. |
 | `TAYAMA_GUILD_ID`, `TAYAMA_VOICE_ID`, `TAYAMA_FILE` or `TAYAMA_PLAY`, `TAYAMA_SECONDS` | The unattended measurement run: join a channel on start, queue the given sources and exit after N seconds. `scripts/run-tayama.sh` uses these. |
 

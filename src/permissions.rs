@@ -1,43 +1,9 @@
-//! Command gating: administrators always pass, otherwise the member needs one of
-//! the roles listed in `ALLOWED_ROLES`. An empty list means everyone may use it.
-
-use std::collections::HashSet;
-use std::sync::LazyLock;
+//! The DJ gate: with a DJ role set and DJ mode on, only that role and
+//! administrators may change playback. Who may use the bot at all is left to
+//! Discord: the server's Integrations settings for the commands, and the
+//! channel's permissions for typed requests.
 
 use serenity::all::{Guild, Member, PartialMember, Permissions, RoleId, UserId};
-
-static ALLOWED_ROLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    std::env::var("ALLOWED_ROLES")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|role| !role.is_empty())
-        .map(str::to_owned)
-        .collect()
-});
-
-fn allowed(permissions: Option<Permissions>, roles: &[RoleId], is_admin: bool) -> bool {
-    if is_admin || permissions.is_some_and(|permissions| permissions.contains(Permissions::ADMINISTRATOR)) {
-        return true;
-    }
-    if ALLOWED_ROLES.is_empty() {
-        return true;
-    }
-    roles
-        .iter()
-        .any(|role| ALLOWED_ROLES.contains(&role.get().to_string()))
-}
-
-pub fn allowed_member(member: Option<&Member>) -> bool {
-    member.is_some_and(|member| allowed(member.permissions, &member.roles, false))
-}
-
-/// A request typed into the channel. Discord leaves `PartialMember::permissions`
-/// empty for gateway messages, so the administrator flag is computed from the
-/// cache by the caller and passed in.
-pub fn allowed_requester(member: Option<&PartialMember>, is_admin: bool) -> bool {
-    member.is_some_and(|member| allowed(member.permissions, &member.roles, is_admin))
-}
 
 /// Whether the requester may use playback controls when a DJ role is
 /// configured. Administrators always pass; no configured role means everyone

@@ -1032,11 +1032,6 @@ pub async fn handle_component(ctx: &Context, component: &ComponentInteraction) {
         return;
     }
 
-    if !permissions::allowed_member(component.member.as_ref()) {
-        flash(guild_id, "You don't have permission to use this bot.");
-        refresh_now(guild_id).await;
-        return;
-    }
     if !permissions::is_dj_member(
         component.member.as_ref(),
         settings::dj_enforced(guild_id).await,

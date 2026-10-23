@@ -258,20 +258,6 @@ impl EventHandler for Handler {
             )
         });
 
-        if !permissions::allowed_requester(message.member.as_deref(), is_admin) {
-            if audio {
-                remove_message(&ctx, &message).await;
-            }
-            feedback(
-                &ctx,
-                guild_id,
-                channel_id,
-                false,
-                "You don't have permission to use this bot.",
-            )
-            .await;
-            return;
-        }
         if !cooldown_ok(message.author.id) {
             if audio {
                 remove_message(&ctx, &message).await;
@@ -617,11 +603,6 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     // Defer first: search plus resolve can exceed Discord's 3 s window.
     if let Err(err) = command.defer_ephemeral(&ctx.http).await {
         error!("could not defer the interaction: {err}");
-        return;
-    }
-
-    if !permissions::allowed_member(command.member.as_deref()) {
-        respond(ctx, &command, "⚠️ You don't have permission to use this bot.").await;
         return;
     }
 
@@ -1370,18 +1351,6 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         return;
     };
     let hits = session.map(|(_, hits)| hits).unwrap_or_default();
-    if component.member.is_some() && !permissions::allowed_member(component.member.as_ref()) {
-        edit_picker(
-            ctx,
-            component,
-            ephemeral,
-            channel_id,
-            message_id,
-            "You don't have permission to use this bot.",
-        )
-        .await;
-        return;
-    }
 
     if component.data.custom_id == "search:cancel" {
         forget_picker(message_id);

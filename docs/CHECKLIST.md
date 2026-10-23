@@ -238,9 +238,6 @@ panel):
 - [ ] `/djmode` with no argument flips the current mode.
 - [ ] `/djmode true` with no DJ role errors and asks for `/djrole`.
 - [ ] `/djrole` with no role clears the role and turns DJ mode off.
-- [ ] If `ALLOWED_ROLES` is configured, members without one of those roles are
-      blocked from interactions; administrators still pass. (Currently empty, so
-      everyone passes.)
 - [ ] With DJ mode on, a member without the DJ role is blocked from typing
       `skip`, while a server administrator without the DJ role can still type it.
 

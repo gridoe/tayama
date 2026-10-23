@@ -2,10 +2,9 @@
 
 tayama takes commands two ways: slash commands, which work in any channel, and plain messages typed into its own channel, set up with `/setup`.
 
-Two kinds of limit apply to both:
+**DJ mode** is the bot's one limit. With a DJ role set and DJ mode on, only that role and administrators can change playback. Commands marked **DJ** below are the ones it limits. Requests, searches, `/queue` and `/nowplaying` stay open to everyone.
 
-- **Allowed roles.** If `ALLOWED_ROLES` is set, only members with one of those roles can use the bot at all. Administrators always can.
-- **DJ mode.** With a DJ role set and DJ mode on, only that role and administrators can change playback. Commands marked **DJ** below are the ones it limits. Requests, searches, `/queue` and `/nowplaying` stay open to everyone.
+To keep someone from using the bot at all, use Discord's own settings: Server Settings → Integrations → tayama limits who can use each slash command, and the music channel's permissions decide who can type requests in it.
 
 Positions are counted from 1, as `/queue` numbers them, so `1` is the next track.
 
