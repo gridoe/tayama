@@ -1243,8 +1243,9 @@ async fn open_search_from_text(
     let builder = CreateMessage::new()
         .content(
             MessageBuilder::new()
+                .push("Search by ")
                 .push_bold_safe(by.name.as_str())
-                .push(" · Search · ")
+                .push(" · ")
                 .push_safe(query)
                 .build(),
         )

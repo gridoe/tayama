@@ -122,7 +122,7 @@ the result is not what the arrow says.
 - [ ] The `/search` picker Cancel button closes it.
 - [ ] `/search` with no results says so; an empty query shows usage.
 - [ ] `!<query>` in the channel posts an in-channel picker headed
-      `**name** · Search · query`. Everyone sees it; only the person who
+      `Search by **name** · query`. Everyone sees it; only the person who
       searched can pick or cancel. Anyone else is told privately whose search
       it is, and the picker stays as it was.
 - [ ] Selecting a result while not in voice says to join a voice channel; the
