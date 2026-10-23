@@ -183,8 +183,6 @@ A track is resolved to a direct stream URL. Those URLs are throttled when read i
 
 - **[`ytmusic-rs`](https://github.com/sonorahq/ytmusic-rs)**: the stream resolver approach,
   and retrying with the visitor id a refusal issues.
-- **[refryt](https://github.com/gridoe/refryt)**: the same author's desktop music
-  client, where that resolver was first used, and the reason this bot plays without yt-dlp.
 - **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the client version scheme and the
   songs-only search filter.
 - **[youtui](https://github.com/nick42d/youtui)**: `ytmapi-rs`, which the bot used for
