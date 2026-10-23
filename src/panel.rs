@@ -1072,7 +1072,7 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
         None => {
             let hint = match kind {
                 Kind::Dedicated => {
-                    "Type a song name to add it.\n-# Start with ! to choose from search results."
+                    "Type a song name or paste a link.\n-# Start with ! to pick from the results."
                 }
                 Kind::Floating => "Use /play to add a song.",
             };
