@@ -462,7 +462,7 @@ fn is_public_result(name: &str, subcommand: Option<&str>) -> bool {
     match name {
         "playlist" => subcommand == Some("play"),
         "play" | "next" | "skip" | "back" | "stop" | "pause" | "resume" | "seek" | "loop"
-        | "shuffle" | "clear" | "remove" | "move" | "skipto" | "volume" | "join" | "leave" => true,
+        | "shuffle" | "clear" | "remove" | "move" | "skipto" | "volume" | "join" => true,
         _ => false,
     }
 }
@@ -478,8 +478,15 @@ async fn in_voice(ctx: &Context, guild_id: GuildId) -> bool {
     call.lock().await.current_channel().is_some()
 }
 
-/// Post a command's answer for everyone, under the name of whoever asked.
-async fn announce(ctx: &Context, channel_id: ChannelId, who: &str, text: &str) -> bool {
+/// Post a command's answer for everyone, under the name of whoever asked. It
+/// replaces the previous one, so the channel keeps only the latest.
+async fn announce(
+    ctx: &Context,
+    guild_id: GuildId,
+    channel_id: ChannelId,
+    who: &str,
+    text: &str,
+) -> bool {
     let content = MessageBuilder::new()
         .push_bold_safe(who)
         .push(" · ")
@@ -489,7 +496,10 @@ async fn announce(ctx: &Context, channel_id: ChannelId, who: &str, text: &str) -
         .content(content)
         .allowed_mentions(CreateAllowedMentions::new());
     match channel_id.send_message(&ctx.http, builder).await {
-        Ok(_) => true,
+        Ok(message) => {
+            panel::replace_note(guild_id, channel_id, message.id).await;
+            true
+        }
         Err(err) => {
             warn!(%channel_id, error = %err, "could not post a public answer");
             false
@@ -788,7 +798,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     match result {
         Ok(message) => {
             let who = requested_by(&command).name;
-            if public && announce(ctx, command.channel_id, &who, &message).await {
+            if public && announce(ctx, guild_id, command.channel_id, &who, &message).await {
                 let _ = command.delete_response(&ctx.http).await;
                 if in_voice(ctx, guild_id).await {
                     panel::anchor_floating(guild_id, command.channel_id).await;
@@ -1497,7 +1507,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         Ok(text)
             if ephemeral
                 && !panel::has_panel(guild_id)
-                && announce(ctx, channel_id, &who, &text).await =>
+                && announce(ctx, guild_id, channel_id, &who, &text).await =>
         {
             forget_picker(message_id);
             let _ = component.delete_response(&ctx.http).await;
@@ -2117,7 +2127,7 @@ mod tests {
 
         for name in [
             "play", "next", "skip", "back", "stop", "pause", "resume", "seek", "loop", "shuffle",
-            "clear", "remove", "move", "skipto", "volume", "join", "leave",
+            "clear", "remove", "move", "skipto", "volume", "join",
         ] {
             assert!(is_public_result(name, None), "{name}");
         }
@@ -2126,7 +2136,7 @@ mod tests {
             assert!(!is_public_result("playlist", Some(action)), "playlist {action}");
         }
         for name in [
-            "queue", "nowplaying", "search", "stay", "jumpsongs", "djrole", "djmode", "setup",
+            "leave", "queue", "nowplaying", "search", "stay", "jumpsongs", "djrole", "djmode", "setup",
             "teardown", "requestchannel",
         ] {
             assert!(!is_public_result(name, None), "{name}");

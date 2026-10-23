@@ -258,6 +258,8 @@ In a server without `/setup`, from `#general`:
 
 - [ ] `/play` posts a public `**name** · Added …` message, with the player under
       it. The private reply is gone.
+- [ ] A second `/play` or `/skip` deletes the previous public answer; only the
+      latest one stays.
 - [ ] Chat in `#general`: once it has been quiet for about 2 seconds the player
       is posted again at the bottom and the old one deleted, never more than once
       every 5 seconds.
@@ -267,10 +269,10 @@ In a server without `/setup`, from `#general`:
 - [ ] `/queue`, `/nowplaying`, `/search` and errors stay private.
 - [ ] Delete the player by hand while the bot is in voice: it comes back.
 - [ ] `/stop` leaves the idle card in place.
-- [ ] `/leave`, the 15-minute idle leave and disconnecting the bot by hand each
-      delete the player.
-- [ ] Restart the service while it plays: the old player is deleted and no new
-      one appears until the next command.
+- [ ] `/leave` answers privately. It, the 15-minute idle leave and disconnecting
+      the bot by hand each delete the player and the last public answer.
+- [ ] Restart the service while it plays: the old player and answer are deleted
+      and nothing new appears until the next command.
 
 In a server with `/setup`:
 

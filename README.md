@@ -88,7 +88,7 @@ Answers appear for a few seconds inside the panel instead of as new messages.
 
 ### Without a dedicated channel
 
-In a server without `/setup`, a slash command that changes playback posts what it did for everyone, under the name of whoever asked, and the first one brings up a floating player: the same panel, unpinned, in that channel. When the chat pushes it up, it is posted again at the bottom once the channel has been quiet for two seconds, at most every five. It stays in the channel where it started and is deleted when the bot leaves voice, or when `/setup` creates a panel channel. With a panel channel, answers are private wherever the command is used.
+In a server without `/setup`, a slash command that changes playback posts what it did for everyone, under the name of whoever asked, and the first one brings up a floating player: the same panel, unpinned, in that channel. Only the latest of those answers is kept; each new one deletes the last. When the chat pushes the player up, it is posted again at the bottom once the channel has been quiet for two seconds, at most every five. It stays in the channel where it started. When the bot leaves voice, or `/setup` creates a panel channel, the player and the last answer are both deleted. With a panel channel, answers are private wherever the command is used.
 
 ### Commands
 

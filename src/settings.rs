@@ -50,6 +50,11 @@ pub struct GuildSettings {
     pub floating_channel: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floating_message: Option<String>,
+    /// The one public answer kept above the floating player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_message: Option<String>,
 }
 
 impl Default for GuildSettings {
@@ -65,6 +70,8 @@ impl Default for GuildSettings {
             autoplay: false,
             floating_channel: None,
             floating_message: None,
+            note_channel: None,
+            note_message: None,
         }
     }
 }
@@ -408,6 +415,41 @@ pub async fn floating_panels() -> Vec<(GuildId, ChannelId, MessageId)> {
         .collect()
 }
 
+/// Every guild with a public answer left from the previous run.
+pub async fn floating_notes() -> Vec<(GuildId, ChannelId, MessageId)> {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    settings
+        .guilds
+        .iter()
+        .filter_map(|(guild, entry)| {
+            let guild_id = guild.parse::<u64>().ok().map(GuildId::new)?;
+            let channel = parse_channel(entry.note_channel.as_ref())?;
+            let message = entry
+                .note_message
+                .as_ref()?
+                .parse::<u64>()
+                .ok()
+                .map(MessageId::new)?;
+            Some((guild_id, channel, message))
+        })
+        .collect()
+}
+
+pub async fn set_note(guild_id: GuildId, note: Option<(ChannelId, MessageId)>) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.note_channel = note.map(|(channel, _)| channel.get().to_string());
+    entry.note_message = note.map(|(_, message)| message.get().to_string());
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
 pub async fn set_floating(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Result<()> {
     let mut state = STATE.lock().await;
     let mut settings = state.get_or_insert_with(load).clone();
@@ -621,6 +663,16 @@ mod tests {
             vec![(guild, ChannelId::new(5), MessageId::new(6))]
         );
         assert!(super::panels().await.is_empty());
+        super::set_note(guild, Some((ChannelId::new(5), MessageId::new(7))))
+            .await
+            .expect("note");
+        super::forget_cache().await;
+        assert_eq!(
+            super::floating_notes().await,
+            vec![(guild, ChannelId::new(5), MessageId::new(7))]
+        );
+        super::set_note(guild, None).await.expect("clear note");
+        assert!(super::floating_notes().await.is_empty());
 
         super::clear_floating(guild).await.expect("clear");
         super::forget_cache().await;

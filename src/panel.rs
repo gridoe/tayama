@@ -82,6 +82,9 @@ static HTTP: OnceLock<Arc<Http>> = OnceLock::new();
 static IDENTITY: OnceLock<Identity> = OnceLock::new();
 static PANELS: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
 static FLOATING: LazyLock<DashMap<GuildId, Arc<Panel>>> = LazyLock::new(DashMap::new);
+/// The last public answer per guild: each new one replaces it, and it goes
+/// with the floating player.
+static NOTES: LazyLock<DashMap<GuildId, (ChannelId, MessageId)>> = LazyLock::new(DashMap::new);
 static FLASHES: LazyLock<DashMap<GuildId, Flash>> = LazyLock::new(DashMap::new);
 static TICKER: OnceLock<()> = OnceLock::new();
 
@@ -549,8 +552,33 @@ async fn bump(guild_id: GuildId, panel: &Arc<Panel>) {
     }
 }
 
-/// Remove the floating player, if there is one. The bot left voice.
+/// Keep `message` as the guild's one public answer and delete the previous.
+pub async fn replace_note(guild_id: GuildId, channel: ChannelId, message: MessageId) {
+    let old = NOTES.insert(guild_id, (channel, message));
+    if let (Some((old_channel, old_message)), Some(http)) = (old, http()) {
+        let _ = old_channel.delete_message(&http, old_message).await;
+    }
+    if let Err(err) = settings::set_note(guild_id, Some((channel, message))).await {
+        error!(%guild_id, %err, "could not persist the public answer");
+    }
+}
+
+async fn drop_note(guild_id: GuildId) {
+    let Some((_, (channel, message))) = NOTES.remove(&guild_id) else {
+        return;
+    };
+    if let Some(http) = http() {
+        let _ = channel.delete_message(&http, message).await;
+    }
+    if let Err(err) = settings::set_note(guild_id, None).await {
+        error!(%guild_id, %err, "could not clear the public answer");
+    }
+}
+
+/// Remove the floating player and the answer above it, so leaving voice
+/// leaves nothing behind.
 pub async fn drop_floating(guild_id: GuildId) {
+    drop_note(guild_id).await;
     let Some((_, panel)) = FLOATING.remove(&guild_id) else {
         return;
     };
@@ -909,7 +937,17 @@ pub async fn restore(ctx: &Context) {
         tokio::spawn(async move { verify(guild_id, &panel).await });
     }
 
-    // The queue a floating player showed is gone with the old process.
+    // The queue a floating player showed is gone with the old process, and
+    // so is the answer above it.
+    for (guild_id, channel, message) in settings::floating_notes().await {
+        let http = ctx.http.clone();
+        tokio::spawn(async move {
+            let _ = channel.delete_message(&http, message).await;
+            if let Err(err) = settings::set_note(guild_id, None).await {
+                error!(%guild_id, %err, "could not clear the public answer");
+            }
+        });
+    }
     for (guild_id, channel, message) in settings::floating_panels().await {
         let http = ctx.http.clone();
         tokio::spawn(async move {
