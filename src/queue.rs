@@ -653,12 +653,14 @@ pub async fn back(guild_id: GuildId) -> Option<String> {
         }
     }?;
 
+    // Queue it before stopping, so the track-end handler cannot start the
+    // old next track first.
+    state.queue.lock().await.push_front(previous.clone());
     if let Some(handle) = current_handle(guild_id).await {
         let _ = handle.stop();
     }
     // Name the previous track on the panel while its stream is prepared.
     clear_current_track(guild_id).await;
-    state.queue.lock().await.push_front(previous.clone());
     Some(previous.title)
 }
 
