@@ -792,7 +792,15 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "loop" => actions::toggle_loop(guild_id).await,
         "shuffle" => actions::shuffle(guild_id).await,
         "jumpsongs" => change_jump_mode(guild_id, boolean_named(&command, "enabled")).await,
-        "autoplay" => change_autoplay(guild_id, boolean_named(&command, "enabled")).await,
+        "autoplay" => {
+            change_autoplay(
+                guild_id,
+                boolean_named(&command, "enabled"),
+                integer_named(&command, "count"),
+                integer_named(&command, "window"),
+            )
+            .await
+        }
         "back" => match queue::back(guild_id).await {
             Some(title) => Ok(format!("Playing previous · {title}")),
             None => Err("There is no previous track.".to_owned()),
@@ -874,15 +882,52 @@ async fn change_jump_mode(
 }
 
 /// `/autoplay`: the panel's Autoplay button, for servers that cannot see one.
-async fn change_autoplay(guild_id: GuildId, enabled: Option<bool>) -> Result<String, String> {
+///
+/// `count` and `window` tune the radio: how many related tracks a refill
+/// queues, and how far back it refuses to repeat itself. With neither of them
+/// and no `enabled`, the bare command still flips autoplay.
+async fn change_autoplay(
+    guild_id: GuildId,
+    enabled: Option<bool>,
+    count: Option<i64>,
+    window: Option<i64>,
+) -> Result<String, String> {
+    let count = count.map(|count| count.max(1) as usize);
+    let window = window.map(|window| window.max(0) as usize);
     let enabled = match enabled {
-        Some(enabled) => enabled,
-        None => !settings::autoplay(guild_id).await,
+        Some(enabled) => Some(enabled),
+        // Anything else on the command means "adjust, do not flip".
+        None if count.is_none() && window.is_none() => Some(!settings::autoplay(guild_id).await),
+        None => None,
     };
-    settings::set_autoplay(guild_id, enabled)
-        .await
-        .map_err(|err| crate::actions::failure("save autoplay", err))?;
-    Ok(if enabled { "Autoplay on" } else { "Autoplay off" }.to_owned())
+    if let Some(enabled) = enabled {
+        settings::set_autoplay(guild_id, enabled)
+            .await
+            .map_err(|err| crate::actions::failure("save autoplay", err))?;
+    }
+    if let Some(count) = count {
+        settings::set_autoplay_batch(guild_id, count)
+            .await
+            .map_err(|err| crate::actions::failure("save autoplay", err))?;
+    }
+    if let Some(window) = window {
+        settings::set_autoplay_guard(guild_id, window)
+            .await
+            .map_err(|err| crate::actions::failure("save autoplay", err))?;
+    }
+
+    let state = if settings::autoplay(guild_id).await {
+        "on"
+    } else {
+        "off"
+    };
+    let batch = settings::autoplay_batch(guild_id).await;
+    let guard = settings::autoplay_guard(guild_id).await;
+    let repeats = match guard {
+        0 => "repeats allowed".to_owned(),
+        tracks => format!("avoiding the last {tracks} tracks"),
+    };
+    Ok(format!("Autoplay {state} · {batch} per refill, {repeats}"))
 }
 
 fn setting_error(err: anyhow::Error) -> String {
@@ -2013,7 +2058,25 @@ fn commands() -> Vec<CreateCommand> {
                 CommandOptionType::Boolean,
                 "enabled",
                 "Omit to flip the current setting",
-            )),
+            ))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "count",
+                    "How many related tracks each refill queues (1-50)",
+                )
+                .min_int_value(1)
+                .max_int_value(settings::AUTOPLAY_BATCH_MAX as i64),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "window",
+                    "How many recently played tracks to avoid repeating (0-50)",
+                )
+                .min_int_value(0)
+                .max_int_value(settings::AUTOPLAY_GUARD_MAX as i64),
+            ),
         CreateCommand::new("back").description("Play the previous track"),
         CreateCommand::new("clear").description("Clear the queue without stopping playback"),
         CreateCommand::new("remove")

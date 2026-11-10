@@ -30,14 +30,12 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("cannot build the audio HTTP client")
 });
 
-const HISTORY_LIMIT: usize = 50;
+/// How many played tracks the history keeps: enough for `/back`, and the same
+/// number the repeat guard autoplay applies can look back over.
+const HISTORY_LIMIT: usize = settings::AUTOPLAY_GUARD_MAX;
 /// How many queued entries a panel snapshot carries (enough for its 25-option
 /// jump menu, without cloning the whole queue on every refresh).
 const SNAPSHOT_QUEUE: usize = 30;
-/// How many related tracks one autoplay refill adds. The radio lookup is a
-/// single request, so the batch size only changes how long the queue stays
-/// filled, not the cost of the lookup.
-const AUTOPLAY_BATCH: usize = 10;
 /// A stalled audio driver must not freeze the panel reconciler.
 const INFO_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -548,37 +546,47 @@ pub async fn bump_play_token(guild_id: GuildId) -> u64 {
     *token
 }
 
+/// The video ids of the `window` most recently played tracks, newest first.
+/// Only YouTube tracks carry one; local files and plain URLs are skipped.
+fn recent_ids(history: &[Queued], window: usize) -> Vec<String> {
+    history
+        .iter()
+        .rev()
+        .take(window)
+        .filter_map(|entry| entry.source.video_id().map(str::to_owned))
+        .collect()
+}
+
 /// Queue a few related tracks so playback continues after the queue empties.
 async fn refill_from_radio(guild_id: GuildId) -> usize {
     let state = state_for(guild_id);
     let current = state.current_track.lock().await.clone();
-    let seed = match current.as_ref().and_then(|track| track.video_id.clone()) {
-        Some(seed) => Some(seed),
-        None => state
-            .history
-            .lock()
-            .await
-            .iter()
-            .rev()
-            .find_map(|entry| entry.source.video_id().map(str::to_owned)),
+    // Both numbers are per-guild settings, so `/autoplay count:` and
+    // `/autoplay window:` change how the radio behaves, not how it is found.
+    let batch = settings::autoplay_batch(guild_id).await;
+    let guard = settings::autoplay_guard(guild_id).await;
+
+    // Avoid looping the same handful of tracks forever: never repeat anything
+    // among the last `guard` played tracks, nor the seed the radio came from.
+    let (seed, mut seen) = {
+        let history = state.history.lock().await;
+        let seed = current
+            .as_ref()
+            .and_then(|track| track.video_id.clone())
+            .or_else(|| {
+                history
+                    .iter()
+                    .rev()
+                    .find_map(|entry| entry.source.video_id().map(str::to_owned))
+            });
+        (seed, recent_ids(&history, guard))
     };
     let Some(seed) = seed else {
         return 0;
     };
-
-    // Avoid looping the same handful of tracks forever.
-    let mut seen: Vec<String> = state
-        .history
-        .lock()
-        .await
-        .iter()
-        .rev()
-        .take(12)
-        .filter_map(|entry| entry.source.video_id().map(str::to_owned))
-        .collect();
     seen.push(seed.clone());
 
-    let hits = match crate::search::related(&seed, AUTOPLAY_BATCH).await {
+    let hits = match crate::search::related(&seed, batch).await {
         Ok(hits) => hits,
         Err(err) => {
             warn!(%guild_id, error = %err, "autoplay radio lookup failed");
@@ -1099,6 +1107,17 @@ mod tests {
             None
         );
         assert_eq!(playlist_id("https://youtu.be/dQw4w9WgXcQ"), None);
+    }
+
+    #[test]
+    fn the_repeat_guard_only_looks_at_the_most_recent_tracks() {
+        let history: Vec<Queued> = (0..60).map(|index| queued(&format!("t{index}"))).collect();
+        let ids = super::recent_ids(&history, 50);
+        assert_eq!(ids.len(), 50);
+        assert_eq!(ids[0], "id-t59");
+        assert_eq!(ids[49], "id-t10");
+        // A guard of zero remembers nothing, which is what "repeats allowed" means.
+        assert!(super::recent_ids(&history, 0).is_empty());
     }
 
     #[tokio::test]

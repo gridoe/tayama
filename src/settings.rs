@@ -12,6 +12,15 @@ use serde::{Deserialize, Serialize};
 use serenity::all::{ChannelId, GuildId, MessageId, RoleId};
 use tokio::sync::Mutex;
 
+/// How many related tracks one autoplay refill queues unless a server chose.
+pub const AUTOPLAY_BATCH_DEFAULT: usize = 25;
+/// Most tracks one refill will queue.
+pub const AUTOPLAY_BATCH_MAX: usize = 50;
+/// How many recently played tracks autoplay avoids repeating by default.
+pub const AUTOPLAY_GUARD_DEFAULT: usize = 50;
+/// Most played tracks the repeat guard can remember; also the history's size.
+pub const AUTOPLAY_GUARD_MAX: usize = 50;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -44,6 +53,18 @@ pub struct GuildSettings {
     /// dry. Off by default, and stored so a restart keeps the panel's choice.
     #[serde(default, skip_serializing_if = "is_false")]
     pub autoplay: bool,
+    /// How many related tracks one autoplay refill queues.
+    #[serde(
+        default = "default_autoplay_batch",
+        skip_serializing_if = "is_default_autoplay_batch"
+    )]
+    pub autoplay_batch: usize,
+    /// How many of the most recently played tracks autoplay refuses to repeat.
+    #[serde(
+        default = "default_autoplay_guard",
+        skip_serializing_if = "is_default_autoplay_guard"
+    )]
+    pub autoplay_guard: usize,
     /// The floating player posted outside the panel channel, so a restart can
     /// remove it: the queue it showed does not survive one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +89,8 @@ impl Default for GuildSettings {
             dj_role: None,
             dj_mode: None,
             autoplay: false,
+            autoplay_batch: AUTOPLAY_BATCH_DEFAULT,
+            autoplay_guard: AUTOPLAY_GUARD_DEFAULT,
             floating_channel: None,
             floating_message: None,
             note_channel: None,
@@ -86,6 +109,22 @@ fn is_true(value: &bool) -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn default_autoplay_batch() -> usize {
+    AUTOPLAY_BATCH_DEFAULT
+}
+
+fn is_default_autoplay_batch(value: &usize) -> bool {
+    *value == AUTOPLAY_BATCH_DEFAULT
+}
+
+fn default_autoplay_guard() -> usize {
+    AUTOPLAY_GUARD_DEFAULT
+}
+
+fn is_default_autoplay_guard(value: &usize) -> bool {
+    *value == AUTOPLAY_GUARD_DEFAULT
 }
 
 /// The parsed file, read once. One process is the only writer, so the cache
@@ -280,6 +319,57 @@ pub async fn set_autoplay(guild_id: GuildId, enabled: bool) -> Result<()> {
         .entry(guild_id.get().to_string())
         .or_default();
     entry.autoplay = enabled;
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
+/// How many related tracks one autoplay refill queues (25 unless changed).
+pub async fn autoplay_batch(guild_id: GuildId) -> usize {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .map_or(AUTOPLAY_BATCH_DEFAULT, |guild| {
+            guild.autoplay_batch.clamp(1, AUTOPLAY_BATCH_MAX)
+        })
+}
+
+pub async fn set_autoplay_batch(guild_id: GuildId, count: usize) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.autoplay_batch = count.clamp(1, AUTOPLAY_BATCH_MAX);
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
+/// How many of the most recently played tracks autoplay refuses to repeat
+/// (50 unless changed).
+pub async fn autoplay_guard(guild_id: GuildId) -> usize {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .map_or(AUTOPLAY_GUARD_DEFAULT, |guild| {
+            guild.autoplay_guard.min(AUTOPLAY_GUARD_MAX)
+        })
+}
+
+pub async fn set_autoplay_guard(guild_id: GuildId, window: usize) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.autoplay_guard = window.min(AUTOPLAY_GUARD_MAX);
     save(&settings)?;
     *state = Some(settings);
     Ok(())
@@ -513,12 +603,66 @@ mod tests {
         assert!(guild.stay_channel.is_none());
         assert!(guild.dj_role.is_none());
         assert!(!guild.autoplay);
+        assert_eq!(guild.autoplay_batch, super::AUTOPLAY_BATCH_DEFAULT);
+        assert_eq!(guild.autoplay_guard, super::AUTOPLAY_GUARD_DEFAULT);
     }
 
     #[test]
     fn empty_fields_are_not_serialised() {
         let json = serde_json::to_string(&GuildSettings::default()).expect("serialise");
         assert_eq!(json, "{}");
+    }
+
+    #[test]
+    fn autoplay_numbers_default_and_round_trip() {
+        let defaults = GuildSettings::default();
+        assert_eq!(defaults.autoplay_batch, super::AUTOPLAY_BATCH_DEFAULT);
+        assert_eq!(defaults.autoplay_guard, super::AUTOPLAY_GUARD_DEFAULT);
+        // Defaults are left out of the file, as every other default is.
+        assert_eq!(
+            serde_json::to_string(&defaults).expect("serialise"),
+            "{}"
+        );
+
+        let guild = GuildSettings {
+            autoplay_batch: 30,
+            autoplay_guard: 40,
+            ..GuildSettings::default()
+        };
+        let json = serde_json::to_string(&guild).expect("serialise");
+        assert!(json.contains(r#""autoplay_batch":30"#));
+        assert!(json.contains(r#""autoplay_guard":40"#));
+        let back: GuildSettings = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back.autoplay_batch, 30);
+        assert_eq!(back.autoplay_guard, 40);
+    }
+
+    #[tokio::test]
+    async fn autoplay_numbers_clamp_and_survive_a_restart() {
+        use serenity::all::GuildId;
+
+        let _guard = TEST_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("tayama-settings-radio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("settings.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(4545);
+        super::set_autoplay_batch(guild, 99).await.expect("batch");
+        super::set_autoplay_guard(guild, 999).await.expect("guard");
+        super::forget_cache().await;
+        assert_eq!(super::autoplay_batch(guild).await, super::AUTOPLAY_BATCH_MAX);
+        assert_eq!(super::autoplay_guard(guild).await, super::AUTOPLAY_GUARD_MAX);
+
+        super::set_autoplay_batch(guild, 0).await.expect("batch");
+        super::set_autoplay_guard(guild, 0).await.expect("guard");
+        super::forget_cache().await;
+        assert_eq!(super::autoplay_batch(guild).await, 1);
+        assert_eq!(super::autoplay_guard(guild).await, 0);
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

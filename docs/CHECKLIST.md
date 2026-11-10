@@ -237,8 +237,11 @@ panel):
 
 ## 10. Autoplay
 
-- [ ] Turn autoplay on, queue one short track, and let the queue drain: up to ten
-      related tracks are added and the log says `autoplay queued related tracks`.
+- [ ] Turn autoplay on, queue one short track, and let the queue drain: up to
+      twenty-five related tracks are added and the log says `autoplay queued
+      related tracks`.
+- [ ] `/autoplay count:10` then draining again adds ten; `/autoplay window:0`
+      allows a track to come back.
 - [ ] `/stop` during autoplay ends the session instead of starting the radio.
 - [ ] With autoplay off, draining the queue leaves the panel idle.
 - [ ] Autoplay resets to off after a restart (queue is in memory).
