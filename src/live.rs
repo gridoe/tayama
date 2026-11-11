@@ -54,6 +54,7 @@ async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>
     // `None` asks for the newest segment, which is where a listener joins.
     let mut next: Option<u64> = None;
     let mut first = true;
+    let mut fragments: u32 = 0;
     let mut last_new = Instant::now();
 
     while !segments.is_closed() {
@@ -87,7 +88,8 @@ async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>
                 tokio::time::sleep(RETRY).await;
                 continue;
             };
-            let chunk = stitch(&body, first);
+            fragments = fragments.wrapping_add(1);
+            let chunk = stitch(&body, first, fragments);
             if chunk.is_empty() {
                 tokio::time::sleep(RETRY).await;
                 continue;
@@ -135,7 +137,11 @@ fn header(response: &reqwest::Response, name: &str) -> Option<u64> {
 /// The parts of a segment that continue the stream: the first segment keeps
 /// its header (`ftyp`, `moov`), every segment keeps its fragment (`moof`,
 /// `mdat`), and the `emsg` notes between them are dropped.
-fn stitch(segment: &[u8], first: bool) -> Vec<u8> {
+///
+/// Each segment numbers its fragment as if it were alone, so the fragment is
+/// renumbered `sequence`: symphonia expects the numbers to go up, and warns on
+/// every segment otherwise.
+fn stitch(segment: &[u8], first: bool, sequence: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(segment.len());
     let mut at = 0;
     while let Some(header) = segment.get(at..at + 8) {
@@ -149,11 +155,34 @@ fn stitch(segment: &[u8], first: bool) -> Vec<u8> {
             _ => false,
         };
         if keep {
+            let start = out.len();
             out.extend_from_slice(atom);
+            if &header[4..8] == b"moof" {
+                renumber(&mut out[start..], sequence);
+            }
         }
         at += size;
     }
     out
+}
+
+/// Set the sequence number in a `moof`'s `mfhd` child: after its 8-byte
+/// header and 4 bytes of version and flags.
+fn renumber(moof: &mut [u8], sequence: u32) {
+    let mut at = 8;
+    while let Some(header) = moof.get(at..at + 8) {
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        if size < 8 {
+            return;
+        }
+        if &header[4..8] == b"mfhd" {
+            if let Some(field) = moof.get_mut(at + 12..at + 16) {
+                field.copy_from_slice(&sequence.to_be_bytes());
+            }
+            return;
+        }
+        at += size;
+    }
 }
 
 /// The receiving end, read by songbird on its own blocking thread.
@@ -213,21 +242,35 @@ mod tests {
             atom(b"mdat", b"audio"),
         ]
         .concat();
-        assert_eq!(stitch(&segment(), true), expected);
+        assert_eq!(stitch(&segment(), true, 1), expected);
     }
 
     #[test]
     fn later_segments_add_only_their_fragment() {
         let expected = [atom(b"moof", b"frag"), atom(b"mdat", b"audio")].concat();
-        assert_eq!(stitch(&segment(), false), expected);
+        assert_eq!(stitch(&segment(), false, 1), expected);
+    }
+
+    #[test]
+    fn each_fragment_is_numbered_after_the_last() {
+        // moof > mfhd (version and flags, then sequence 1) > traf.
+        let mut mfhd = vec![0, 0, 0, 0];
+        mfhd.extend_from_slice(&1u32.to_be_bytes());
+        let moof = atom(b"moof", &[atom(b"mfhd", &mfhd), atom(b"traf", b"t")].concat());
+        let segment = [moof, atom(b"mdat", b"audio")].concat();
+
+        let stitched = stitch(&segment, false, 7);
+        assert_eq!(&stitched[20..24], &7u32.to_be_bytes(), "the sequence field");
+        assert_eq!(stitched.len(), segment.len(), "nothing else changes");
+        assert_eq!(&stitched[24..], &segment[24..]);
     }
 
     #[test]
     fn a_cut_off_segment_keeps_what_is_whole() {
         let mut cut = segment();
         cut.truncate(cut.len() - 2);
-        assert_eq!(stitch(&cut, false), atom(b"moof", b"frag"));
-        assert!(stitch(&[0, 0, 0, 4, b'b', b'a', b'd', b'!'], false).is_empty());
-        assert!(stitch(&[], true).is_empty());
+        assert_eq!(stitch(&cut, false, 1), atom(b"moof", b"frag"));
+        assert!(stitch(&[0, 0, 0, 4, b'b', b'a', b'd', b'!'], false, 1).is_empty());
+        assert!(stitch(&[], true, 1).is_empty());
     }
 }
