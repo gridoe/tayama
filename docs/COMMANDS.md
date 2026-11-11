@@ -18,7 +18,7 @@ Answers are private, except in a server without a panel channel: there `/play`, 
 
 | Command | What it does |
 |---|---|
-| `/play source:` | Queues a song name, a link, a playlist or album link, a Spotify link or a direct audio URL. A name plays the best match. Joins your voice channel if the bot is not in one. |
+| `/play source:` | Queues a song name, a link, a playlist or album link, a live YouTube stream, a Spotify link or a direct audio URL. A name plays the best match. Joins your voice channel if the bot is not in one. |
 | `/next source:` | The same as `/play`, but puts it ahead of everything already queued. |
 | `/search query:` | Shows the top ten results in a menu. Picking one queues it. |
 | `/pause` | Pauses the current track. **DJ** |
@@ -26,7 +26,7 @@ Answers are private, except in a server without a panel channel: there `/play`, 
 | `/skip` | Skips to the next track. **DJ** |
 | `/back` | Plays the previous track again. **DJ** |
 | `/stop` | Stops playback and clears the queue. Autoplay does not start afterwards. **DJ** |
-| `/seek position:` | Jumps within the track: `1:30`, `90`, or `+15` and `-15` from where it is now. **DJ** |
+| `/seek position:` | Jumps within the track: `1:30`, `90`, or `+15` and `-15` from where it is now. Not in a live stream. **DJ** |
 | `/loop` | Turns looping of the current track on or off. **DJ** |
 | `/volume percent:` | Sets the volume, 0 to 200. It stays set for the next tracks. **DJ** |
 

@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
 use crate::search::SongHit;
-use crate::{panel, proxy, resolve, settings, ytmusic};
+use crate::{live, panel, proxy, resolve, settings, ytmusic};
 
 /// Shared HTTP client handed to songbird's HTTP source. It must be the same
 /// reqwest version songbird links against (0.12).
@@ -256,6 +256,9 @@ pub struct Current {
     pub wide: Option<bool>,
     /// The artwork YouTube Music shows for the track, when it could be found.
     pub cover: Option<String>,
+    /// A live stream: no length, no seeking, and "Live" on the panel. Only
+    /// known once the stream resolves.
+    pub live: bool,
 }
 
 /// Everything the panel needs, read without holding a lock across an await.
@@ -774,6 +777,7 @@ struct Prepared {
     wide: Option<bool>,
     cover: Option<String>,
     proxy: Option<proxy::Proxy>,
+    live: bool,
 }
 
 /// Turn a queued entry into playable audio. For YouTube the title, artist and
@@ -788,6 +792,7 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
             wide: None,
             cover: None,
             proxy: None,
+            live: false,
         }),
         Source::Url(url) => Ok(Prepared {
             input: Input::Lazy(Box::new(HttpRequest::new(HTTP.clone(), url.clone()))),
@@ -797,6 +802,7 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
             wide: None,
             cover: None,
             proxy: None,
+            live: false,
         }),
         Source::Youtube(video_id) => {
             // Usually prefetched; otherwise looked up alongside the stream, so
@@ -804,6 +810,27 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
             // own thumbnail.
             let (resolved, info) = tokio::join!(resolve::resolve(video_id), info_for(video_id));
             let resolved = resolved.map_err(|err| err.context(format!("resolve {video_id}")))?;
+            if resolved.live {
+                info!(%video_id, author = %resolved.author, "resolved live stream");
+                return Ok(Prepared {
+                    input: live::open(resolved.url, video_id.clone()),
+                    title: if track.title.trim().is_empty() {
+                        resolved.title
+                    } else {
+                        track.title.clone()
+                    },
+                    artist: track
+                        .artist
+                        .clone()
+                        .or(info.artist)
+                        .or_else(|| (!resolved.author.trim().is_empty()).then_some(resolved.author)),
+                    duration: None,
+                    wide: resolved.wide,
+                    cover: info.cover,
+                    proxy: None,
+                    live: true,
+                });
+            }
             let stream = proxy::Proxy::start(
                 resolved.url.clone(),
                 resolved.mime.clone(),
@@ -839,6 +866,7 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
                 wide: resolved.wide,
                 cover: info.cover,
                 proxy: Some(stream),
+                live: false,
             })
         }
     }
@@ -903,6 +931,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             video_id: track.source.video_id().map(str::to_owned),
             wide: None,
             cover: track.source.video_id().and_then(cached_cover),
+            live: false,
         });
 
         match build_input(&track).await {
@@ -965,6 +994,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     video_id: track.source.video_id().map(str::to_owned),
                     wide: prepared.wide,
                     cover: prepared.cover,
+                    live: prepared.live,
                 });
                 *state.last_info.lock().await = None;
                 *state.preparing.lock().await = false;

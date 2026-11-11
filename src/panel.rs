@@ -1066,6 +1066,7 @@ async fn view(guild_id: GuildId) -> View {
                     video_id: next.source.video_id().map(str::to_owned),
                     wide: None,
                     cover: next.source.video_id().and_then(queue::cached_cover),
+                    live: false,
                 }),
                 true,
             ),
@@ -1115,6 +1116,8 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
                 "Loading"
             } else if view.paused {
                 "Paused"
+            } else if current.live {
+                "Live"
             } else {
                 "Now Playing"
             };
@@ -1172,6 +1175,8 @@ fn now_playing(view: &View, current: &Current) -> String {
     if !view.loading {
         let elapsed = queue::format_clock(view.position);
         lines.push(match current.duration {
+            // A live stream has no end to draw a bar towards.
+            _ if current.live => format!("Live · {elapsed}"),
             Some(duration) => format!(
                 "{elapsed}  {}  {}",
                 tint(
@@ -1466,6 +1471,7 @@ mod tests {
             video_id: video_id.map(str::to_owned),
             wide: None,
             cover: None,
+            live: false,
         }
     }
 
@@ -1481,6 +1487,25 @@ mod tests {
             queue_len: 0,
             flash: None,
         }
+    }
+
+    #[test]
+    fn a_live_stream_says_live_instead_of_drawing_a_bar() {
+        let mut live = current(Some("4t4AQ15yj1M"));
+        live.live = true;
+        live.duration = None;
+
+        let playing = embed_json(&sample(Some(live.clone()), false));
+        assert_eq!(playing["author"]["name"], "Live");
+        let description = playing["description"].as_str().expect("description");
+        assert!(description.contains("Live · 1:20"), "{description}");
+        assert!(!description.contains(FILLED), "no bar for a live stream");
+
+        // Paused and loading say so, as they do for any track.
+        assert_eq!(embed_json(&sample(Some(live.clone()), true))["author"]["name"], "Paused");
+        let mut loading = sample(Some(live), false);
+        loading.loading = true;
+        assert_eq!(embed_json(&loading)["author"]["name"], "Loading");
     }
 
     fn embed_json(view: &View) -> serde_json::Value {

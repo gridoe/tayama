@@ -198,6 +198,15 @@ panel):
 - [ ] A private/invalid Spotify or YouTube playlist gives an error.
 - [ ] YouTube Music album links work like playlists.
 - [ ] Direct audio URLs work.
+- [ ] A live YouTube link (a channel's `/live` page names one) plays. The panel
+      heading reads `Live` and the line under the artist reads `Live · 0:05`,
+      counting up; `/nowplaying` says `Live` too.
+- [ ] `/seek 1:00` on a live stream answers `Can't seek in a live stream.`
+- [ ] Skipping off a live stream plays the next track, and the log shows
+      `live fetch stopped` at debug level.
+- [ ] Note the bot's CPU while live (STATS lines); it is higher than for a
+      normal track, since the AAC is re-encoded.
+- [ ] `cargo run --example live_probe -- <id>` decodes about 20 s of audio.
 - [ ] Typing `/etc/passwd` or `data` searches for that text; it is never treated
       as a path on the Pi.
 

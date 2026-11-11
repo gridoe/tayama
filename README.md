@@ -11,7 +11,7 @@ tayama is a Discord music bot written in Rust. It is one process: no Lavalink, n
 
 It was written to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where that stack held 235 MB while idle.
 
-- Plays links, playlists and albums, Spotify links, direct audio URLs and uploaded audio files, and searches by name.
+- Plays links, playlists and albums, live YouTube streams, Spotify links, direct audio URLs and uploaded audio files, and searches by name.
 - A pinned control panel in its own channel, with typed requests and controls, a jump menu and autoplay of related tracks. Without one, a floating player that sticks to the bottom of the channel and leaves no messages behind.
 - Memory use is about 15 MB while playing and 9 to 11 MB idle, on the Pi. The stripped aarch64 binary is about 15 MB.
 - Saved playlists, a DJ role, stay-in-voice, and per-server settings that survive a restart.
@@ -185,6 +185,8 @@ The bot is built with:
 
 A track is resolved to a direct stream URL. Those URLs are throttled when read in one long request, so `src/proxy.rs` serves each one from a local port and reads upstream in 1 MiB ranges, passing bytes on as they arrive. songbird reads from that port. A URL that expires mid-track is resolved again and the same range retried.
 
+Live streams take another route. The usual client refuses them, so `src/resolve.rs` asks YouTube's iOS client, which serves a live stream as 5-second MP4 segments. `src/live.rs` fetches them a few ahead and joins them into one fragmented MP4: the first segment's header, then each segment's audio. songbird reads that straight from memory, without the proxy. The audio is AAC, so unlike a normal track it is decoded and re-encoded to Opus, which costs more CPU. A live stream joins at its newest segment, can't be seeked, and ends when no new segment has arrived for 30 seconds.
+
 | File | Role |
 |---|---|
 | `src/main.rs` | Gateway events, slash commands, typed requests, pickers |
@@ -192,7 +194,7 @@ A track is resolved to a direct stream URL. Those URLs are throttled when read i
 | `src/icons.rs` | The button icons, uploaded once as the bot's own emojis |
 | `src/queue.rs` | Per-server queue, history, starting the next track |
 | `src/actions.rs` | Behaviour shared by commands, typed requests and the panel |
-| `src/resolve.rs`, `src/proxy.rs` | Stream resolution and the range proxy |
+| `src/resolve.rs`, `src/proxy.rs`, `src/live.rs` | Stream resolution, the range proxy, and live streams |
 | `src/ytmusic.rs` | Search, related tracks and playlists |
 | `src/spotify.rs` | Spotify links through the public embed page |
 | `src/settings.rs`, `src/playlists.rs` | The two JSON files, read once and kept in memory |

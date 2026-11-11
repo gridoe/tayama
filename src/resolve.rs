@@ -7,6 +7,10 @@
 //!
 //! The returned URLs are throttled when fetched in a single unranged GET, so
 //! they must be served through `proxy.rs`, which reads them in ranges.
+//!
+//! VISIONOS refuses live streams. When it says no, the iOS client is asked
+//! too: for a live stream it answers with AAC formats served as 5-second
+//! segments, which `live.rs` plays.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -21,6 +25,14 @@ const CLIENT_VERSION: &str = "1.02";
 const BASE: &str = "https://www.youtube.com";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) \
 AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+const IOS_NAME: &str = "IOS";
+const IOS_ID: &str = "5";
+const IOS_VERSION: &str = "20.10.4";
+pub const IOS_USER_AGENT: &str =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+/// AAC-LC first: symphonia decodes LC but not HE-AAC (139).
+const LIVE_ITAGS: [u64; 2] = [140, 139];
 
 /// One client for every player request: `Client` clones share the connection
 /// pool, so a track start does not pay for a fresh TLS handshake.
@@ -41,6 +53,8 @@ pub struct Resolved {
     /// Whether the video is wider than 4:3, from its video formats. `None`
     /// when the answer lists none.
     pub wide: Option<bool>,
+    /// A live stream: `url` gives 5-second segments, and `length` is 0.
+    pub live: bool,
 }
 
 /// The player said no, with a reason meant for people ("Video unavailable",
@@ -82,6 +96,31 @@ pub fn client() -> Result<Client> {
 
 /// Resolve a video id to a playable audio stream.
 pub async fn resolve(video_id: &str) -> Result<Resolved> {
+    let err = match resolve_recorded(video_id).await {
+        Ok(resolved) => return Ok(resolved),
+        Err(err) => err,
+    };
+    // Only a refusal or a missing stream is worth a second request: a live
+    // stream looks like either to VISIONOS. Anything else keeps its error.
+    match resolve_live(video_id).await {
+        Ok(Some(live)) => Ok(live),
+        _ => Err(err),
+    }
+}
+
+/// The live stream behind `video_id`, through the iOS client, or `None` when
+/// it is not live.
+pub async fn resolve_live(video_id: &str) -> Result<Option<Resolved>> {
+    let response = ios_player(&client()?, video_id).await?;
+    if playability(&response) != "OK"
+        || response.pointer("/videoDetails/isLive").and_then(Value::as_bool) != Some(true)
+    {
+        return Ok(None);
+    }
+    pick_live(&response, video_id).map(Some)
+}
+
+async fn resolve_recorded(video_id: &str) -> Result<Resolved> {
     let client = client()?;
     let mut visitor: Option<String> = None;
 
@@ -157,19 +196,51 @@ async fn player(client: &Client, video_id: &str, visitor: Option<&str>) -> Resul
         },
     });
 
+    send(client, &body, (CLIENT_ID, CLIENT_VERSION, USER_AGENT), visitor).await
+}
+
+async fn ios_player(client: &Client, video_id: &str) -> Result<Value> {
+    let body = json!({
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": {
+            "client": {
+                "hl": "en",
+                "gl": "US",
+                "clientName": IOS_NAME,
+                "clientVersion": IOS_VERSION,
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "userAgent": IOS_USER_AGENT,
+            },
+        },
+    });
+    send(client, &body, (IOS_ID, IOS_VERSION, IOS_USER_AGENT), None).await
+}
+
+/// POST a `player` request as the client named by `(id, version, agent)`.
+async fn send(
+    client: &Client,
+    body: &Value,
+    (id, version, agent): (&str, &str, &str),
+    visitor: Option<&str>,
+) -> Result<Value> {
     let mut request = client
         .post(format!("{BASE}/youtubei/v1/player?prettyPrint=false&alt=json"))
         .header("Content-Type", "application/json")
         .header("Origin", BASE)
-        .header("User-Agent", USER_AGENT)
-        .header("X-Youtube-Client-Name", CLIENT_ID)
-        .header("X-Youtube-Client-Version", CLIENT_VERSION);
+        .header("User-Agent", agent)
+        .header("X-Youtube-Client-Name", id)
+        .header("X-Youtube-Client-Version", version);
     if let Some(visitor) = visitor {
         request = request.header("X-Goog-Visitor-Id", visitor);
     }
 
     let response = request
-        .json(&body)
+        .json(body)
         .send()
         .await
         .context("cannot reach YouTube")?;
@@ -247,6 +318,44 @@ fn pick(response: &Value, video_id: &str) -> Result<Resolved> {
         // Live streams report 0 (or nothing); the panel then draws no bar.
         duration: length_seconds(response),
         wide: wide(formats),
+        live: false,
+    })
+}
+
+/// The live AAC format, which has a URL but no length: each fetch of it is
+/// one segment, picked with `&sq=`.
+fn pick_live(response: &Value, video_id: &str) -> Result<Resolved> {
+    let formats = response
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array)
+        .with_context(|| format!("no live formats for {video_id}"))?;
+    let format = LIVE_ITAGS
+        .iter()
+        .find_map(|itag| {
+            formats.iter().find(|format| {
+                format.get("itag").and_then(Value::as_u64) == Some(*itag)
+                    && format.get("url").and_then(Value::as_str).is_some()
+            })
+        })
+        .with_context(|| format!("no live audio for {video_id}"))?;
+    Ok(Resolved {
+        url: format["url"].as_str().unwrap_or_default().to_owned(),
+        mime: "audio/mp4".to_owned(),
+        length: 0,
+        title: response
+            .pointer("/videoDetails/title")
+            .and_then(Value::as_str)
+            .unwrap_or(video_id)
+            .to_owned(),
+        author: response
+            .pointer("/videoDetails/author")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        duration: None,
+        // Live streams are broadcast 16:9.
+        wide: Some(true),
+        live: true,
     })
 }
 
@@ -303,6 +412,40 @@ mod tests {
         assert_eq!(super::wide(&formats(&[(320, 240), (640, 480)])), Some(false));
         assert_eq!(super::wide(&formats(&[(1080, 1080)])), Some(false));
         assert_eq!(super::wide(&formats(&[])), None);
+    }
+
+    #[test]
+    fn a_live_stream_picks_aac_lc_and_has_no_length() {
+        let response = json!({
+            "playabilityStatus": { "status": "OK" },
+            "videoDetails": {
+                "title": "lofi radio",
+                "author": "Lofi Girl",
+                "lengthSeconds": "0",
+                "isLive": true,
+            },
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "url": "he" },
+                    { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "lc" },
+                    { "itag": 299, "mimeType": "video/mp4", "url": "video" },
+                ],
+            },
+        });
+        let live = super::pick_live(&response, "id").expect("live");
+        assert!(live.live);
+        assert_eq!(live.url, "lc");
+        assert_eq!(live.title, "lofi radio");
+        assert_eq!(live.author, "Lofi Girl");
+        assert_eq!(live.duration, None);
+
+        // Without 140 it falls back to 139 rather than giving up.
+        let mut only_he = response.clone();
+        only_he["streamingData"]["adaptiveFormats"]
+            .as_array_mut()
+            .expect("formats")
+            .retain(|format| format["itag"] != 140);
+        assert_eq!(super::pick_live(&only_he, "id").expect("live").url, "he");
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod actions;
 mod attachments;
 mod help;
 mod icons;
+mod live;
 mod panel;
 mod permissions;
 mod playlists;

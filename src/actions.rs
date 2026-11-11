@@ -538,6 +538,9 @@ pub async fn seek(guild_id: GuildId, spec: &str) -> Result<String, String> {
     let Some(current) = snapshot.current else {
         return Err("Nothing is playing.".to_owned());
     };
+    if current.live {
+        return Err("Can't seek in a live stream.".to_owned());
+    }
     let target = seek_target(snapshot.position, current.duration, spec)?;
     let Some(handle) = queue::current_handle(guild_id).await else {
         return Err("Nothing is playing.".to_owned());
@@ -606,8 +609,13 @@ pub async fn now_playing(guild_id: GuildId) -> Result<String, String> {
     if let Some(artist) = current.artist.as_deref().filter(|artist| !artist.is_empty()) {
         message.push_str(&format!("\n{artist}"));
     }
-    message.push_str(&format!("\n{}", queue::format_clock(snapshot.position)));
-    if let Some(duration) = current.duration {
+    let elapsed = queue::format_clock(snapshot.position);
+    if current.live {
+        message.push_str(&format!("\nLive · {elapsed}"));
+    } else {
+        message.push_str(&format!("\n{elapsed}"));
+    }
+    if let Some(duration) = current.duration.filter(|_| !current.live) {
         message.push_str(&format!(" / {}", queue::format_clock(duration)));
     }
     message.push_str(&format!(" · volume {:.0}%", snapshot.volume * 100.0));
