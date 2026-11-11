@@ -921,6 +921,11 @@ async fn change_autoplay(
     } else {
         "off"
     };
+    // A plain flip answers like the panel's button; the numbers are only
+    // repeated back when they were what the command changed.
+    if count.is_none() && window.is_none() {
+        return Ok(format!("Autoplay {state}"));
+    }
     let batch = settings::autoplay_batch(guild_id).await;
     let guard = settings::autoplay_guard(guild_id).await;
     let repeats = match guard {
@@ -2066,7 +2071,7 @@ fn commands() -> Vec<CreateCommand> {
                     "How many related tracks each refill queues (1-50)",
                 )
                 .min_int_value(1)
-                .max_int_value(settings::AUTOPLAY_BATCH_MAX as i64),
+                .max_int_value(settings::AUTOPLAY_BATCH_MAX as u64),
             )
             .add_option(
                 CreateCommandOption::new(
@@ -2075,7 +2080,7 @@ fn commands() -> Vec<CreateCommand> {
                     "How many recently played tracks to avoid repeating (0-50)",
                 )
                 .min_int_value(0)
-                .max_int_value(settings::AUTOPLAY_GUARD_MAX as i64),
+                .max_int_value(settings::AUTOPLAY_GUARD_MAX as u64),
             ),
         CreateCommand::new("back").description("Play the previous track"),
         CreateCommand::new("clear").description("Clear the queue without stopping playback"),

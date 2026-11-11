@@ -15,6 +15,7 @@ use songbird::{Event, EventContext, EventHandler, Songbird, TrackEvent};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
+use crate::search::SongHit;
 use crate::{panel, proxy, resolve, settings, ytmusic};
 
 /// Shared HTTP client handed to songbird's HTTP source. It must be the same
@@ -36,6 +37,9 @@ const HISTORY_LIMIT: usize = settings::AUTOPLAY_GUARD_MAX;
 /// How many queued entries a panel snapshot carries (enough for its 25-option
 /// jump menu, without cloning the whole queue on every refresh).
 const SNAPSHOT_QUEUE: usize = 30;
+/// One YouTube Music radio page: 50 rows, 49 once the seed itself is left
+/// out. The refill reads all of it before the repeat guard thins it.
+const RADIO_PAGE: usize = 50;
 /// A stalled audio driver must not freeze the panel reconciler.
 const INFO_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -568,48 +572,74 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
 
     // Avoid looping the same handful of tracks forever: never repeat anything
     // among the last `guard` played tracks, nor the seed the radio came from.
-    let (seed, mut seen) = {
+    // The second seed is a fallback for a radio that only offers repeats.
+    let (seeds, mut seen) = {
         let history = state.history.lock().await;
-        let seed = current
+        let mut seeds: Vec<String> = current
             .as_ref()
             .and_then(|track| track.video_id.clone())
-            .or_else(|| {
-                history
-                    .iter()
-                    .rev()
-                    .find_map(|entry| entry.source.video_id().map(str::to_owned))
-            });
-        (seed, recent_ids(&history, guard))
-    };
-    let Some(seed) = seed else {
-        return 0;
-    };
-    seen.push(seed.clone());
-
-    let hits = match crate::search::related(&seed, batch).await {
-        Ok(hits) => hits,
-        Err(err) => {
-            warn!(%guild_id, error = %err, "autoplay radio lookup failed");
-            return 0;
+            .into_iter()
+            .collect();
+        for id in history.iter().rev().filter_map(|entry| entry.source.video_id()) {
+            if seeds.len() == 2 {
+                break;
+            }
+            if !seeds.iter().any(|seed| seed == id) {
+                seeds.push(id.to_owned());
+            }
         }
+        (seeds, recent_ids(&history, guard))
     };
+    if seeds.is_empty() {
+        return 0;
+    }
+    seen.extend(seeds.iter().cloned());
 
-    let mut added = 0;
-    for hit in hits {
-        if seen.iter().any(|id| id == &hit.video_id) {
+    for seed in &seeds {
+        // The whole page, not `batch`: the repeat guard is applied after, and
+        // a page cut to `batch` first can come back entirely made of repeats.
+        let hits = match crate::search::related(seed, RADIO_PAGE).await {
+            Ok(hits) => hits,
+            Err(err) => {
+                warn!(%guild_id, error = %err, "autoplay radio lookup failed");
+                continue;
+            }
+        };
+        let fresh = fresh_hits(hits, &seen, batch);
+        if fresh.is_empty() {
             continue;
         }
-        seen.push(hit.video_id.clone());
-        state.queue.lock().await.push_back(Queued::new(
-            Source::Youtube(hit.video_id),
-            hit.title,
-            (!hit.artist.trim().is_empty()).then_some(hit.artist),
-            parse_clock(&hit.duration),
-            None,
-        ));
-        added += 1;
+        let added = fresh.len();
+        let mut queue = state.queue.lock().await;
+        for hit in fresh {
+            queue.push_back(Queued::new(
+                Source::Youtube(hit.video_id),
+                hit.title,
+                (!hit.artist.trim().is_empty()).then_some(hit.artist),
+                parse_clock(&hit.duration),
+                None,
+            ));
+        }
+        return added;
     }
-    added
+    info!(%guild_id, "autoplay found nothing new");
+    0
+}
+
+/// The radio's tracks in its own order, minus anything in `seen` (and any
+/// duplicate within the page), cut to `batch`.
+fn fresh_hits(hits: Vec<SongHit>, seen: &[String], batch: usize) -> Vec<SongHit> {
+    let mut taken: Vec<String> = Vec::new();
+    hits.into_iter()
+        .filter(|hit| {
+            let new = !seen.contains(&hit.video_id) && !taken.contains(&hit.video_id);
+            if new {
+                taken.push(hit.video_id.clone());
+            }
+            new
+        })
+        .take(batch)
+        .collect()
 }
 
 /// Toggle track looping. Returns the new state (true = looping).
@@ -1107,6 +1137,37 @@ mod tests {
             None
         );
         assert_eq!(playlist_id("https://youtu.be/dQw4w9WgXcQ"), None);
+    }
+
+    #[test]
+    fn a_refill_skips_recent_tracks_before_it_counts() {
+        use crate::search::SongHit;
+
+        let page: Vec<SongHit> = (0..49)
+            .map(|index| SongHit {
+                video_id: format!("r{index}"),
+                title: format!("Track {index}"),
+                artist: String::new(),
+                duration: String::new(),
+            })
+            .collect();
+        // The first 30 of the page were played recently.
+        let seen: Vec<String> = (0..30).map(|index| format!("r{index}")).collect();
+
+        let fresh = super::fresh_hits(page.clone(), &seen, 10);
+        let ids: Vec<&str> = fresh.iter().map(|hit| hit.video_id.as_str()).collect();
+        assert_eq!(ids.first(), Some(&"r30"), "the radio's order is kept");
+        assert_eq!(fresh.len(), 10);
+
+        // Asking for more than is left gives what is left, not nothing.
+        assert_eq!(super::fresh_hits(page.clone(), &seen, 25).len(), 19);
+
+        let all: Vec<String> = (0..49).map(|index| format!("r{index}")).collect();
+        assert!(super::fresh_hits(page.clone(), &all, 25).is_empty());
+
+        let mut doubled = page[..3].to_vec();
+        doubled.extend(page[..3].iter().cloned());
+        assert_eq!(super::fresh_hits(doubled, &[], 25).len(), 3, "duplicates count once");
     }
 
     #[test]

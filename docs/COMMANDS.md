@@ -44,7 +44,7 @@ A playlist or album link queues its first 50 tracks. A link to a video inside a 
 | `/clear` | Empties the queue but lets the current track finish. **DJ** |
 | `/shuffle` | Shuffles the queue. **DJ** |
 | `/jumpsongs [enabled:]` | Whether a jump from the panel's menu drops the tracks in between (on by default) or keeps them, like `/skipto`. Leave the option out to flip it. **DJ** |
-| `/autoplay [enabled:] [count:] [window:]` | When the queue runs out, carry on with related tracks, like the panel's Autoplay button. Saved per server. `count:` is how many tracks each refill queues (1 to 50, 25 by default), and `window:` how many recently played ones it refuses to repeat (0 to 50, 50 by default; 0 allows repeats). With none of them, the command flips autoplay as before. **DJ** |
+| `/autoplay [enabled:] [count:] [window:]` | When the queue runs out, carry on with related tracks, like the panel's Autoplay button. Saved per server. `count:` is how many tracks each refill queues, at most (1 to 50, 25 by default), and `window:` how many recently played ones it refuses to repeat (0 to 50, 50 by default; 0 allows repeats). With none of them, the command flips autoplay as before. **DJ** |
 
 ### Saved playlists
 
