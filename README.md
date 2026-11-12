@@ -163,7 +163,7 @@ It is built on [`serenity`](https://github.com/serenity-rs/serenity) and [`songb
 - **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the client version scheme and the songs-only search filter.
 - **[youtui](https://github.com/nick42d/youtui)**: `ytmapi-rs`, which the bot used before its lookups were written by hand.
 - **[serenity](https://github.com/serenity-rs/serenity)**, **[songbird](https://github.com/serenity-rs/songbird)** and **[Symphonia](https://github.com/pdeljanov/Symphonia)**: everything between the bot and Discord's voice servers.
-- **[Lucide](https://lucide.dev)**: the button icons (ISC licence).
+- **[Lucide](https://lucide.dev)**: the button icons, under the ISC licence (some from Feather, under MIT); see [`assets/icons/LICENSE`](assets/icons/LICENSE).
 - **Apple Music**: the panel's colours and layout.
 
 ## See also
