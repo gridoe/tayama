@@ -1,0 +1,58 @@
+# How tayama works
+
+Notes for anyone reading or changing the code.
+
+## Playback
+
+A track is turned into a direct stream URL by `src/resolve.rs`. YouTube throttles those URLs when they are read in one long request, so `src/proxy.rs` serves each one from a local port and reads it upstream in 1 MiB pieces, passing the bytes on as they arrive. songbird reads from that port. If a URL expires halfway through a track, it is resolved again and the same piece is asked for again.
+
+The audio is Opus in WebM, which symphonia unpacks and songbird sends to Discord as it is, without decoding it. That is why a normal track costs so little CPU.
+
+## Live streams
+
+The usual client refuses live streams, so `src/resolve.rs` asks YouTube's iOS client instead. It serves a live stream as 5-second MP4 segments. `src/live.rs` fetches a few of them ahead and joins them into one fragmented MP4: the first segment's header, then the audio of every segment. songbird reads that straight from memory, without the proxy.
+
+Live audio is AAC, so unlike a normal track it is decoded and encoded again as Opus. That costs about 15 to 20% of one core on the Orange Pi, against 2 to 3% for a normal track. A live stream starts at its newest segment, can't be seeked, and ends once no new segment has come for 30 seconds.
+
+## The code
+
+| File | What it does |
+|---|---|
+| `src/main.rs` | Gateway events, slash commands, typed requests, pickers |
+| `src/panel.rs` | The panel and the floating player: drawing them, the edit loop, `/setup` and `/teardown`, buttons |
+| `src/icons.rs` | The button icons, uploaded once as the bot's own emojis |
+| `src/queue.rs` | Each server's queue and history, starting the next track, autoplay |
+| `src/actions.rs` | What commands, typed requests and the panel have in common |
+| `src/resolve.rs`, `src/proxy.rs`, `src/live.rs` | Finding the stream, the range proxy, live streams |
+| `src/ytmusic.rs` | Search, related tracks and playlists |
+| `src/spotify.rs` | Spotify links, through Spotify's public embed page |
+| `src/settings.rs`, `src/playlists.rs` | The two JSON files, read once and kept in memory |
+| `src/help.rs` | `/commands`, which sends `docs/COMMANDS.md` as direct messages |
+| `src/permissions.rs`, `src/voice.rs`, `src/attachments.rs`, `src/stats.rs` | Roles, leaving empty channels, uploads, memory and CPU logging |
+
+## Probes
+
+The `examples/` directory has small programs that call YouTube and Spotify without Discord. When something stops working, they are the quickest way to tell whether the bot or the service changed.
+
+```sh
+cargo run --example search_probe -- "hana ni natte"
+cargo run --example resolve_probe -- "<track link>"
+cargo run --example playlist_probe -- "<playlist link>"
+cargo run --example radio_probe -- voAu0YRWUNE
+cargo run --example spotify_probe -- "https://open.spotify.com/track/…"
+cargo run --example live_probe -- "<id of a stream that is live now>" [seconds]
+```
+
+## Deploying to a small board
+
+Compiling on a small ARM board is slow and needs more memory than it has, so `scripts/deploy.sh` builds on an x86_64 machine and sends the result over ssh. `scripts/cross-build.sh` builds for `aarch64-unknown-linux-gnu` with either `cargo-zigbuild` and `zig`, or `cross`, and pins glibc 2.35.
+
+By default the board runs the bot in Docker. `deploy.sh` copies the binary, `scripts/Dockerfile.prebuilt` and `compose.yaml` to `/opt/tayama`, builds a small image around the binary there and restarts it with `docker compose`. The board needs Docker with the compose plugin, and the token in `/opt/tayama/tayama.env`, which becomes the compose file's `.env`. Settings and playlists live in the `tayama_data` volume.
+
+With `TAYAMA_DEPLOY=service` it runs as a systemd service instead. `scripts/tayama.service` runs `/opt/tayama/tayama` with the same env file, restarts it after 5 seconds and limits glibc's malloc arenas. The data then lives in `/opt/tayama/data`. Either way, `deploy.sh` stops the other one first, since one token can't be connected twice.
+
+`TAYAMA_HOST` and `TAYAMA_SSH_KEY` tell it which board to use and how to log in. `scripts/tayama.env` is the local copy of the env file. It can start as a copy of `.env.example`, and git ignores it because it holds the token.
+
+## Measuring
+
+`TAYAMA_GUILD_ID`, `TAYAMA_VOICE_ID`, `TAYAMA_FILE` or `TAYAMA_PLAY`, and `TAYAMA_SECONDS` start an unattended run: the bot joins a voice channel, plays what it was given and exits after that many seconds. `scripts/run-tayama.sh` uses them. The results on the Pi are in [RESULTS.md](RESULTS.md).
