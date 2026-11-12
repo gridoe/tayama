@@ -43,8 +43,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # cross builds in an older Linux, so the binary runs on older systems too.
-      - run: cross build --release --target ${{ matrix.target }}
+      # x86_64 builds in Debian 12, like ../../Dockerfile: cross's x86_64 image
+      # has a compiler too old for libopus's AVX2 code. aarch64 uses cross, as
+      # scripts/cross-build.sh does. Both binaries run on Debian 12 and newer.
+      - name: Build
+        run: |
+          if [ "${{ matrix.arch }}" = amd64 ]; then
+            docker run --rm -v "$PWD":/src -w /src rust:1-bookworm sh -c '
+              apt-get update -qq && apt-get install -y -qq cmake >/dev/null &&
+              cargo build --release --target ${{ matrix.target }}'
+          else
+            cross build --release --target ${{ matrix.target }}
+          fi
       - name: Package
         run: |
           dir=tayama-$GITHUB_REF_NAME-${{ matrix.name }}
