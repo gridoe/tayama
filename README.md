@@ -42,25 +42,29 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 
 ### 2. Run it
 
-The easiest way is Docker:
+The easiest way is the ready-made Docker image, which runs on x86_64 and on ARM boards like a Raspberry Pi:
 
 ```sh
-git clone https://github.com/gridoe/tayama.git
-cd tayama
-cp .env.example .env          # put your token in .env
-docker compose up -d --build
+mkdir tayama && cd tayama
+curl -fsSLO https://raw.githubusercontent.com/gridoe/tayama/master/compose.yaml
+curl -fsSL https://raw.githubusercontent.com/gridoe/tayama/master/.env.example -o .env
+# put your token in .env
+docker compose pull
+docker compose up -d
 ```
 
-The first build takes a few minutes. `docker compose logs -f` shows the log, and the bot says `connected` once it is online. To update, run `git pull` and the last command again. Settings and playlists are kept in a Docker volume, so rebuilding doesn't lose them.
+`docker compose logs -f` shows the log, and the bot says `connected` once it is online. To update, run the last two commands again. Settings and playlists are kept in a Docker volume, so updating doesn't lose them.
 
-Without Docker you need Rust 1.89 or newer, CMake and a C compiler:
+If you'd rather not use Docker, each [release](https://github.com/gridoe/tayama/releases) has the program itself for x86_64 and aarch64 Linux:
 
 ```sh
-cargo build --release
-TAYAMA_TOKEN=your-token TAYAMA_DATA_DIR=./data ./target/release/tayama
+tar -xzf tayama-*-linux.tar.gz && cd tayama-*-linux
+TAYAMA_TOKEN=your-token TAYAMA_DATA_DIR=./data ./tayama
 ```
 
-On a small board like a Raspberry Pi, building takes too long and runs out of memory. Build on a PC instead with `scripts/deploy.sh`, which is explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
+To build it yourself, clone the repository and run `docker compose up -d --build`, or `cargo build --release` with Rust 1.89 or newer, CMake and a C compiler. A small board doesn't have the memory to build it; `scripts/deploy.sh` builds on a PC and sends it over, as explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
+
+Versions are named after the year and month they come out: 26.11.1 is the first release of November 2026.
 
 ### 3. Set up the panel
 

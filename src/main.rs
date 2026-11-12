@@ -2194,7 +2194,7 @@ async fn main() -> anyhow::Result<()> {
         shards.shutdown_all().await;
     });
 
-    info!("starting bot");
+    info!(version = env!("CARGO_PKG_VERSION"), "starting bot");
     match client.start().await {
         Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => {
             Err(anyhow::anyhow!(

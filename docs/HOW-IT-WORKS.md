@@ -47,11 +47,21 @@ cargo run --example live_probe -- "<id of a stream that is live now>" [seconds]
 
 Compiling on a small ARM board is slow and needs more memory than it has, so `scripts/deploy.sh` builds on an x86_64 machine and sends the result over ssh. `scripts/cross-build.sh` builds for `aarch64-unknown-linux-gnu` with either `cargo-zigbuild` and `zig`, or `cross`, and pins glibc 2.35.
 
-By default the board runs the bot in Docker. `deploy.sh` copies the binary, `scripts/Dockerfile.prebuilt` and `compose.yaml` to `/opt/tayama`, builds a small image around the binary there and restarts it with `docker compose`. The board needs Docker with the compose plugin, and the token in `/opt/tayama/tayama.env`, which becomes the compose file's `.env`. Settings and playlists live in the `tayama_data` volume.
+By default the board runs the bot in Docker. `deploy.sh` copies the binary, `scripts/Dockerfile.prebuilt` and `compose.yaml` to `/opt/tayama`, builds a small image around the binary there and restarts it with `docker compose`. The board needs Docker with the compose plugin, and the token in `/opt/tayama/tayama.env`, which becomes the compose file's `.env`. Settings and playlists live in the `tayama_data` volume. `deploy.sh` also adds `TAYAMA_IMAGE=tayama` to that file once, so compose runs the image built there instead of the released one.
 
 With `TAYAMA_DEPLOY=service` it runs as a systemd service instead. `scripts/tayama.service` runs `/opt/tayama/tayama` with the same env file, restarts it after 5 seconds and limits glibc's malloc arenas. The data then lives in `/opt/tayama/data`. Either way, `deploy.sh` stops the other one first, since one token can't be connected twice.
 
 `TAYAMA_HOST` names the board, such as `root@raspberrypi.local`, and `TAYAMA_SSH_KEY` the key to log in with. Either can be kept in `scripts/deploy.env`, which git ignores. `scripts/tayama.env` is the local copy of the env file. It can start as a copy of `.env.example`, and git ignores it because it holds the token.
+
+## Releases
+
+Versions are named year, month and release: 26.11.1 is the first of November 2026. To release one, set `version` in `Cargo.toml`, commit, and push a tag of the same name:
+
+```sh
+git tag 26.11.1 && git push origin 26.11.1
+```
+
+`.github/workflows/release.yml` then checks the tag matches `Cargo.toml`, builds the binaries for x86_64 and aarch64 Linux with `cross`, publishes the Docker image for both as `ghcr.io/gridoe/tayama` with the version and `latest` tags, and makes a GitHub release with the binaries and notes made from the commits.
 
 ## Measuring
 

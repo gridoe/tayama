@@ -42,7 +42,7 @@ ssh -i "$KEY" "$HOST" "mkdir -p '$REMOTE_DIR/image'"
 
 if [[ "$MODE" == docker ]]; then
     echo "==> copying the binary and the compose file"
-    scp -q -i "$KEY" "$BIN" "$HOST:$REMOTE_DIR/image/tayama"
+    scp -q -i "$KEY" "$BIN" "$HOST:$REMOTE_DIR/image/tayama-arm64"
     scp -q -i "$KEY" "$ROOT/scripts/Dockerfile.prebuilt" "$HOST:$REMOTE_DIR/image/Dockerfile"
     scp -q -i "$KEY" "$ROOT/compose.yaml" "$HOST:$REMOTE_DIR/compose.yaml"
 
@@ -51,8 +51,11 @@ if [[ "$MODE" == docker ]]; then
         set -e
         cd '$REMOTE_DIR'
         [ -e .env ] || ln -s tayama.env .env
+        # Run the image built here, not the released one compose.yaml names.
+        grep -q '^TAYAMA_IMAGE=' tayama.env || printf '\nTAYAMA_IMAGE=tayama\n' >> tayama.env
         # The same token must not connect twice.
         systemctl disable --now '$SERVICE' >/dev/null 2>&1 || true
+        rm -f image/tayama
         docker build -q -t tayama image >/dev/null
         docker compose up -d --no-build
         docker image prune -f >/dev/null
