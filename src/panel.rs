@@ -1194,11 +1194,13 @@ fn now_playing(view: &View, current: &Current) -> String {
     lines.join("\n")
 }
 
-/// One line per track: `Baba Yaga - Light · 2:31`. The title and artist are
-/// cut together so the length never wraps onto a line of its own.
+/// One line per track: `1. Baba Yaga - Light · 2:31`, numbered as `remove`,
+/// `move` and `skipto` count. The title and artist are cut together so the
+/// length never wraps onto a line of its own.
 fn up_next(view: &View) -> String {
     let mut lines = Vec::new();
-    for item in view.queue.iter().take(UP_NEXT_SHOWN) {
+    for (index, item) in view.queue.iter().take(UP_NEXT_SHOWN).enumerate() {
+        let number = index + 1;
         let name = match item
             .artist
             .as_deref()
@@ -1208,7 +1210,11 @@ fn up_next(view: &View) -> String {
             Some(artist) => format!("{} - {artist}", item.title.trim()),
             None => item.title.trim().to_owned(),
         };
-        let mut line = truncate(&name, UP_NEXT_LINE);
+        // The number takes room from the name, so the line stays one line.
+        let room = UP_NEXT_LINE.saturating_sub(format!("{number}. ").len());
+        // `1\.`: escaped, so Discord shows the number as written instead of
+        // indenting the lines as a list.
+        let mut line = format!("{number}\\. {}", truncate(&name, room));
         if let Some(duration) = item.duration {
             line.push_str(&format!(" · {}", queue::format_clock(duration)));
         }
@@ -1259,9 +1265,10 @@ fn components(view: &View) -> Vec<CreateActionRow> {
             .queue
             .iter()
             .take(QUEUE_MENU)
-            .map(|item| {
+            .enumerate()
+            .map(|(index, item)| {
                 let mut option = CreateSelectMenuOption::new(
-                    truncate(&item.title, 90),
+                    format!("{}. {}", index + 1, truncate(&item.title, 90)),
                     // The id, not the current position: by the time the click
                     // arrives the queue may have moved underneath the menu.
                     item.id.to_string(),
@@ -1701,7 +1708,7 @@ mod tests {
         let value = field["value"].as_str().expect("field value");
         // Three tracks, one line each, then the rest.
         assert_eq!(value.lines().count(), 4);
-        assert!(value.starts_with("Track 0 - Artist · 2:00\nTrack 1 - Artist · 2:00\n"));
+        assert!(value.starts_with("1\\. Track 0 - Artist · 2:00\n2\\. Track 1 - Artist · 2:00\n"));
         assert!(value.ends_with("-# and 5 more"));
         // A queue worth jumping into gets its own menu.
         let rows = rows_json(&view);
@@ -1715,7 +1722,8 @@ mod tests {
         let value = embed_json(&view)["fields"][0]["value"].as_str().unwrap_or_default().to_owned();
         let first = value.lines().next().unwrap_or_default();
         assert!(first.ends_with("… · 2:00"), "{first}");
-        assert!(first.chars().count() <= super::UP_NEXT_LINE + " · 2:00".len());
+        assert!(first.starts_with("1\\. Catch Me"), "{first}");
+        assert!(first.chars().count() <= super::UP_NEXT_LINE + "\\ · 2:00".len());
     }
 
     #[test]
@@ -1752,7 +1760,7 @@ mod tests {
         let menu = &rows[0]["components"][0];
         assert_eq!(menu["custom_id"], "panel:jump");
         assert_eq!(menu["options"].as_array().map(Vec::len), Some(2));
-        assert_eq!(menu["options"][0]["label"], "Next");
+        assert_eq!(menu["options"][0]["label"], "1. Next");
         assert_eq!(menu["options"][0]["value"], ids.0.to_string());
         assert_eq!(menu["options"][1]["value"], ids.1.to_string());
     }
