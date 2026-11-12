@@ -10,6 +10,11 @@
 //! A task fetches the segments ahead into a small channel and songbird reads
 //! them through a blocking reader. When the track is dropped the reader goes
 //! with it, the task's next send fails, and the task ends.
+//!
+//! songbird waits on that reader, so while no segment comes its controls do
+//! not answer. A broadcast that has ended is therefore noticed early: after
+//! `CHECK_AFTER` without a new segment the task asks YouTube whether the video
+//! is still live, and stops at once if it is not.
 
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
@@ -26,14 +31,24 @@ use crate::resolve;
 const SEGMENTS_AHEAD: usize = 4;
 /// Half a segment: how long to wait before asking for one not out yet.
 const RETRY: Duration = Duration::from_millis(2500);
-/// No new segment for this long means the broadcast is over.
+/// No new segment for this long: ask whether the video is still live, and
+/// again this long after each answer that it is.
+const CHECK_AFTER: Duration = Duration::from_secs(10);
+/// No new segment for this long means the broadcast is over, whatever
+/// YouTube says.
 const GIVE_UP: Duration = Duration::from_secs(30);
 
 /// Start fetching the live stream at `url` and return it as a songbird input.
-/// `video_id` is kept to ask for a fresh URL when this one expires.
-pub fn open(url: String, video_id: String) -> Input {
+/// `video_id` is kept to ask for a fresh URL when this one expires. `ended`
+/// runs if the broadcast ends while it is being played, not when the track is
+/// skipped or stopped.
+pub fn open(url: String, video_id: String, ended: impl FnOnce() + Send + 'static) -> Input {
     let (segments, receiver) = mpsc::channel(SEGMENTS_AHEAD);
-    tokio::spawn(fetch(url, video_id, segments));
+    tokio::spawn(async move {
+        if fetch(url, video_id, segments).await {
+            ended();
+        }
+    });
     let reader = Segments {
         receiver,
         chunk: Vec::new(),
@@ -47,20 +62,38 @@ pub fn open(url: String, video_id: String) -> Input {
     )
 }
 
-async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>>) {
+/// Feed `segments` until the stream ends or nobody is reading. True when
+/// the broadcast ended.
+async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>>) -> bool {
     let Ok(client) = resolve::client() else {
-        return;
+        return false;
     };
     // `None` asks for the newest segment, which is where a listener joins.
     let mut next: Option<u64> = None;
     let mut first = true;
     let mut fragments: u32 = 0;
     let mut last_new = Instant::now();
+    let mut last_check = Instant::now();
+    let mut ended = false;
 
     while !segments.is_closed() {
         if last_new.elapsed() > GIVE_UP {
             info!(%video_id, "live stream ended");
+            ended = true;
             break;
+        }
+        if last_new.elapsed() > CHECK_AFTER && last_check.elapsed() > CHECK_AFTER {
+            last_check = Instant::now();
+            match resolve::resolve_live(&video_id).await {
+                Ok(None) => {
+                    info!(%video_id, "live stream is no longer live");
+                    ended = true;
+                    break;
+                }
+                // Still live, only slow: carry on, with the fresher URL.
+                Ok(Some(fresh)) => url = fresh.url,
+                Err(err) => debug!(%video_id, error = %err, "could not check the live stream"),
+            }
         }
         let target = match next {
             Some(sequence) => format!("{url}&sq={sequence}"),
@@ -99,6 +132,7 @@ async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>
                 break;
             }
             last_new = Instant::now();
+            last_check = last_new;
             next = Some(sequence.or(next).map_or(0, |sequence| sequence + 1));
             continue;
         }
@@ -113,6 +147,7 @@ async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>
                 }
                 Ok(None) => {
                     info!(%video_id, "live stream is no longer live");
+                    ended = true;
                     break;
                 }
                 Err(err) => warn!(%video_id, error = %err, "could not refresh the live stream"),
@@ -128,6 +163,7 @@ async fn fetch(mut url: String, video_id: String, segments: mpsc::Sender<Vec<u8>
         tokio::time::sleep(RETRY).await;
     }
     debug!(%video_id, "live fetch stopped");
+    ended && !segments.is_closed()
 }
 
 fn header(response: &reqwest::Response, name: &str) -> Option<u64> {

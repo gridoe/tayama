@@ -12,7 +12,7 @@ The audio is Opus in WebM, which symphonia unpacks and songbird sends to Discord
 
 The usual client refuses live streams, so `src/resolve.rs` asks YouTube's iOS client instead. It serves a live stream as 5-second MP4 segments. `src/live.rs` fetches a few of them ahead and joins them into one fragmented MP4: the first segment's header, then the audio of every segment. songbird reads that straight from memory, without the proxy.
 
-Live audio is AAC, so unlike a normal track it is decoded and encoded again as Opus. That costs about 15 to 20% of one core on the Orange Pi, against 2 to 3% for a normal track. A live stream starts at its newest segment, can't be seeked, and ends once no new segment has come for 30 seconds.
+Live audio is AAC, so unlike a normal track it is decoded and encoded again as Opus. That costs about 15 to 20% of one core on the Orange Pi, against 2 to 3% for a normal track. A live stream starts at its newest segment and can't be seeked. If no new segment has come for 10 seconds, the bot asks YouTube whether the video is still live, and moves on if it isn't; after 30 seconds without one it moves on anyway. songbird waits on the stream while no segment comes, so the controls don't answer during that time, which is why the check comes early.
 
 ## The code
 

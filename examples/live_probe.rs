@@ -37,7 +37,7 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(resolved.live, "{video_id} is not live");
     println!("live: {} by {} ({:?})", resolved.title, resolved.author, started.elapsed());
 
-    let Input::Live(LiveInput::Raw(stream), _) = live::open(resolved.url, video_id) else {
+    let Input::Live(LiveInput::Raw(stream), _) = live::open(resolved.url, video_id, || println!("the broadcast ended")) else {
         anyhow::bail!("expected a raw live input");
     };
 

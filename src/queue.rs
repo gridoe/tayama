@@ -789,7 +789,7 @@ struct Prepared {
 
 /// Turn a queued entry into playable audio. For YouTube the title, artist and
 /// duration arrive with the resolved metadata.
-async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
+async fn build_input(guild_id: GuildId, track: &Queued) -> anyhow::Result<Prepared> {
     match &track.source {
         Source::File(path) => Ok(Prepared {
             input: Input::from(FileInput::new(path.clone())),
@@ -820,7 +820,9 @@ async fn build_input(track: &Queued) -> anyhow::Result<Prepared> {
             if resolved.live {
                 info!(%video_id, author = %resolved.author, "resolved live stream");
                 return Ok(Prepared {
-                    input: live::open(resolved.url, video_id.clone()),
+                    input: live::open(resolved.url, video_id.clone(), move || {
+                        panel::flash(guild_id, "The live stream ended");
+                    }),
                     title: if track.title.trim().is_empty() {
                         resolved.title
                     } else {
@@ -941,7 +943,7 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             live: false,
         });
 
-        match build_input(&track).await {
+        match build_input(guild_id, &track).await {
             Ok(prepared) => {
                 if *state.play_token.lock().await != token {
                     *state.current_track.lock().await = None;
