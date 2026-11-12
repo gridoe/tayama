@@ -10,6 +10,11 @@
 
 tayama plays music in your Discord voice channels. You give it a song name or a link, and it plays it, with a control panel you can use from the chat.
 
+<p align="center">
+  <img src="docs/images/panel.png" height="480" alt="The panel playing a track: its title, artist and progress, the album cover, and two rows of buttons">
+  <img src="docs/images/up-next.png" height="480" alt="The panel with the next three tracks numbered, and the menu to jump to any of the queued tracks open">
+</p>
+
 I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where the old setup used 235 MB doing nothing. tayama is a single Rust program with nothing else to install, and it uses about 15 MB while playing.
 
 ## What it does
