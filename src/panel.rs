@@ -1176,7 +1176,7 @@ fn now_playing(view: &View, current: &Current) -> String {
         let elapsed = queue::format_clock(view.position);
         lines.push(match current.duration {
             // A live stream has no end to draw a bar towards.
-            _ if current.live => format!("Live · {elapsed}"),
+            _ if current.live => format!("{elapsed} · Live"),
             Some(duration) => format!(
                 "{elapsed}  {}  {}",
                 tint(
@@ -1505,7 +1505,7 @@ mod tests {
         let playing = embed_json(&sample(Some(live.clone()), false));
         assert_eq!(playing["author"]["name"], "Live");
         let description = playing["description"].as_str().expect("description");
-        assert!(description.contains("Live · 1:20"), "{description}");
+        assert!(description.contains("1:20 · Live"), "{description}");
         assert!(!description.contains(FILLED), "no bar for a live stream");
 
         // Paused and loading say so, as they do for any track.

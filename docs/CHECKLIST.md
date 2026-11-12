@@ -199,7 +199,7 @@ panel):
 - [ ] YouTube Music album links work like playlists.
 - [ ] Direct audio URLs work.
 - [ ] A live YouTube link (a channel's `/live` page names one) plays. The panel
-      heading reads `Live` and the line under the artist reads `Live · 0:05`,
+      heading reads `Live` and the line under the artist reads `0:05 · Live`,
       counting up; `/nowplaying` says `Live` too.
 - [ ] `/seek 1:00` on a live stream answers `Can't seek in a live stream.`
 - [ ] Skipping off a live stream plays the next track, and the log shows

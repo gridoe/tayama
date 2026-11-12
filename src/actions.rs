@@ -611,7 +611,7 @@ pub async fn now_playing(guild_id: GuildId) -> Result<String, String> {
     }
     let elapsed = queue::format_clock(snapshot.position);
     if current.live {
-        message.push_str(&format!("\nLive · {elapsed}"));
+        message.push_str(&format!("\n{elapsed} · Live"));
     } else {
         message.push_str(&format!("\n{elapsed}"));
     }
