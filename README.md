@@ -166,9 +166,6 @@ It is built on [`serenity`](https://github.com/serenity-rs/serenity) and [`songb
 
 - **[`ytmusic-rs`](https://github.com/sonorahq/ytmusic-rs)**: how streams are found, and retrying with the visitor id YouTube gives on a refusal.
 - **[ytmusicapi](https://github.com/sigma67/ytmusicapi)**: the client version scheme and the songs-only search filter.
-- **[youtui](https://github.com/nick42d/youtui)**: `ytmapi-rs`, which the bot used before its lookups were written by hand.
-- **[serenity](https://github.com/serenity-rs/serenity)**, **[songbird](https://github.com/serenity-rs/songbird)** and **[Symphonia](https://github.com/pdeljanov/Symphonia)**: everything between the bot and Discord's voice servers.
-- **Apple Music**: the panel's colours and layout.
 
 ## See also
 
