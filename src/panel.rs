@@ -1753,7 +1753,10 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(!description.contains(FILLED));
-        assert_eq!(description, "Ryokuoushoku Shakai\n1:20\n-# Requested by sam");
+        assert_eq!(
+            description,
+            "Ryokuoushoku Shakai\n1:20\n-# Requested by sam"
+        );
     }
 
     #[test]
