@@ -25,9 +25,8 @@ pub fn is_dj_requester(
 pub fn is_dj_member(member: Option<&Member>, dj_role: Option<RoleId>) -> bool {
     match dj_role {
         None => true,
-        Some(role) => member.is_some_and(|member| {
-            member.roles.contains(&role) || has_admin(member.permissions)
-        }),
+        Some(role) => member
+            .is_some_and(|member| member.roles.contains(&role) || has_admin(member.permissions)),
     }
 }
 
@@ -37,11 +36,7 @@ pub fn is_dj_member(member: Option<&Member>, dj_role: Option<RoleId>) -> bool {
 /// the member's role list is there, and the guild carries its roles. The member
 /// cache is checked last: it is only populated for users the bot has seen, since
 /// the bot does not request the privileged `GUILD_MEMBERS` intent.
-pub fn is_request_admin(
-    guild: &Guild,
-    member: Option<&PartialMember>,
-    user: UserId,
-) -> bool {
+pub fn is_request_admin(guild: &Guild, member: Option<&PartialMember>, user: UserId) -> bool {
     if guild.owner_id == user {
         return true;
     }
@@ -64,10 +59,11 @@ pub fn is_request_admin(
     {
         return true;
     }
-    guild
-        .members
-        .get(&user)
-        .is_some_and(|member| guild.member_permissions(member).contains(Permissions::ADMINISTRATOR))
+    guild.members.get(&user).is_some_and(|member| {
+        guild
+            .member_permissions(member)
+            .contains(Permissions::ADMINISTRATOR)
+    })
 }
 
 fn has_admin(permissions: Option<Permissions>) -> bool {

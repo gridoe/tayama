@@ -69,7 +69,11 @@ pub struct Refused {
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "player refused {}: {} {}", self.video_id, self.status, self.reason)
+        write!(
+            f,
+            "player refused {}: {} {}",
+            self.video_id, self.status, self.reason
+        )
     }
 }
 
@@ -113,7 +117,10 @@ pub async fn resolve(video_id: &str) -> Result<Resolved> {
 pub async fn resolve_live(video_id: &str) -> Result<Option<Resolved>> {
     let response = ios_player(&client()?, video_id).await?;
     if playability(&response) != "OK"
-        || response.pointer("/videoDetails/isLive").and_then(Value::as_bool) != Some(true)
+        || response
+            .pointer("/videoDetails/isLive")
+            .and_then(Value::as_bool)
+            != Some(true)
     {
         return Ok(None);
     }
@@ -196,7 +203,13 @@ async fn player(client: &Client, video_id: &str, visitor: Option<&str>) -> Resul
         },
     });
 
-    send(client, &body, (CLIENT_ID, CLIENT_VERSION, USER_AGENT), visitor).await
+    send(
+        client,
+        &body,
+        (CLIENT_ID, CLIENT_VERSION, USER_AGENT),
+        visitor,
+    )
+    .await
 }
 
 async fn ios_player(client: &Client, video_id: &str) -> Result<Value> {
@@ -229,7 +242,9 @@ async fn send(
     visitor: Option<&str>,
 ) -> Result<Value> {
     let mut request = client
-        .post(format!("{BASE}/youtubei/v1/player?prettyPrint=false&alt=json"))
+        .post(format!(
+            "{BASE}/youtubei/v1/player?prettyPrint=false&alt=json"
+        ))
         .header("Content-Type", "application/json")
         .header("Origin", BASE)
         .header("User-Agent", agent)
@@ -248,7 +263,10 @@ async fn send(
     if !status.is_success() {
         bail!("the player request failed with {status}");
     }
-    response.json().await.context("the player response is not JSON")
+    response
+        .json()
+        .await
+        .context("the player response is not JSON")
 }
 
 /// Prefer Opus, then the highest bitrate. A format without a direct URL or a
@@ -408,8 +426,14 @@ mod tests {
             }
             formats
         };
-        assert_eq!(super::wide(&formats(&[(426, 240), (1920, 1080)])), Some(true));
-        assert_eq!(super::wide(&formats(&[(320, 240), (640, 480)])), Some(false));
+        assert_eq!(
+            super::wide(&formats(&[(426, 240), (1920, 1080)])),
+            Some(true)
+        );
+        assert_eq!(
+            super::wide(&formats(&[(320, 240), (640, 480)])),
+            Some(false)
+        );
         assert_eq!(super::wide(&formats(&[(1080, 1080)])), Some(false));
         assert_eq!(super::wide(&formats(&[])), None);
     }
@@ -464,12 +488,18 @@ mod tests {
         );
         // The queue wraps the error in context; the reason must survive it.
         let wrapped = refused("This video is private").context("resolve id");
-        assert_eq!(super::refusal(&wrapped).as_deref(), Some("This video is private"));
+        assert_eq!(
+            super::refusal(&wrapped).as_deref(),
+            Some("This video is private")
+        );
         assert_eq!(
             super::refusal(&refused("Sign in to confirm you're not a bot")).as_deref(),
             Some("YouTube is refusing the bot right now")
         );
-        assert_eq!(super::refusal(&refused("")).as_deref(), Some("it can't be played"));
+        assert_eq!(
+            super::refusal(&refused("")).as_deref(),
+            Some("it can't be played")
+        );
         assert_eq!(super::refusal(&anyhow::anyhow!("timed out")), None);
     }
 }

@@ -30,12 +30,12 @@ use dashmap::DashMap;
 use serenity::all::{
     Attachment, ButtonStyle, ChannelId, ChannelType, Client, CommandInteraction, CommandOptionType,
     ComponentInteraction, ComponentInteractionDataKind, Context, CreateActionRow,
-    CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption, CreateMessage,
-    CreateInteractionResponseFollowup, CreateSelectMenu, CreateSelectMenuKind,
-    CreateSelectMenuOption, EditInteractionResponse,
-    EditMessage, EventHandler, GatewayError, GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message,
-    MessageBuilder, MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption,
-    ResolvedValue, RoleId, UserId, VoiceState,
+    CreateAllowedMentions, CreateButton, CreateCommand, CreateCommandOption,
+    CreateInteractionResponseFollowup, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
+    CreateSelectMenuOption, EditInteractionResponse, EditMessage, EventHandler, GatewayError,
+    GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message, MessageBuilder,
+    MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption, ResolvedValue,
+    RoleId, UserId, VoiceState,
 };
 use songbird::{SerenityInit, Songbird};
 use tracing::{error, info, warn};
@@ -125,7 +125,9 @@ impl EventHandler for Handler {
             };
             match songbird.join(guild_id, channel_id).await {
                 Ok(_) => info!(%guild_id, %channel_id, "rejoined for stay mode"),
-                Err(err) => warn!(%guild_id, %channel_id, error = %err, "could not rejoin for stay mode"),
+                Err(err) => {
+                    warn!(%guild_id, %channel_id, error = %err, "could not rejoin for stay mode")
+                }
             }
         }
 
@@ -150,7 +152,11 @@ impl EventHandler for Handler {
                 }
             }
             if let Ok(value) = env::var("TAYAMA_PLAY").or_else(|_| env::var("TAYAMA_FILE")) {
-                for item in value.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+                for item in value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                {
                     // A path is only meaningful here, for the unattended
                     // measurement runs; users cannot reach the host filesystem.
                     if Path::new(item).is_file() {
@@ -263,23 +269,13 @@ impl EventHandler for Handler {
             if audio {
                 remove_message(&ctx, &message).await;
             }
-            feedback(
-                &ctx,
-                guild_id,
-                channel_id,
-                "That request is too long.",
-            )
-            .await;
+            feedback(&ctx, guild_id, channel_id, "That request is too long.").await;
             return;
         }
         // Gateway messages arrive without resolved permissions, so the
         // administrator flag comes from the cache instead.
         let is_admin = ctx.cache.guild(guild_id).is_some_and(|guild| {
-            permissions::is_request_admin(
-                &guild,
-                message.member.as_deref(),
-                message.author.id,
-            )
+            permissions::is_request_admin(&guild, message.member.as_deref(), message.author.id)
         });
 
         if !cooldown_ok(message.author.id) {
@@ -335,9 +331,9 @@ impl EventHandler for Handler {
             Some(Control::Resume) => actions::resume(guild_id).await,
             Some(Control::NowPlaying) => short_now_playing(guild_id).await,
             Some(Control::Queue) => Ok(short_queue(guild_id).await),
-            Some(Control::Loop) => queue::toggle_loop(guild_id).await.map(|looping| {
-                if looping { "Repeat on" } else { "Repeat off" }.to_owned()
-            }),
+            Some(Control::Loop) => queue::toggle_loop(guild_id)
+                .await
+                .map(|looping| if looping { "Repeat on" } else { "Repeat off" }.to_owned()),
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
             Some(Control::JumpSongs) => change_jump_mode(guild_id, None).await,
             Some(Control::Seek(spec)) => actions::seek(guild_id, &spec).await,
@@ -348,9 +344,7 @@ impl EventHandler for Handler {
                 None => Err("Still starting up. Try again in a moment.".to_owned()),
             },
             None => match songbird::get(&ctx).await {
-                Some(songbird) => {
-                    actions::request(&ctx, &songbird, guild_id, by, &content).await
-                }
+                Some(songbird) => actions::request(&ctx, &songbird, guild_id, by, &content).await,
                 None => Err("Still starting up. Try again in a moment.".to_owned()),
             },
         };
@@ -621,22 +615,19 @@ async fn queue_attachments(
         .filter(|attachment| is_audio_attachment(attachment))
     {
         let title = attachment_title(&attachment.filename);
-        let path = match attachments::download(
-            attachment.id.get(),
-            &attachment.url,
-            &attachment.filename,
-        )
-        .await
-        {
-            Ok(path) => path,
-            Err(err) => {
-                if added == 0 {
-                    return Err(err);
+        let path =
+            match attachments::download(attachment.id.get(), &attachment.url, &attachment.filename)
+                .await
+            {
+                Ok(path) => path,
+                Err(err) => {
+                    if added == 0 {
+                        return Err(err);
+                    }
+                    warn!(%guild_id, %err, "an attachment could not be downloaded");
+                    continue;
                 }
-                warn!(%guild_id, %err, "an attachment could not be downloaded");
-                continue;
-            }
-        };
+            };
         match actions::request_file(ctx, &songbird, guild_id, by.clone(), &path, &title).await {
             Ok(text) => {
                 added += 1;
@@ -696,7 +687,10 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
     }
 
     if is_control_command(&command.data.name)
-        && !permissions::is_dj_member(command.member.as_deref(), settings::dj_enforced(guild_id).await)
+        && !permissions::is_dj_member(
+            command.member.as_deref(),
+            settings::dj_enforced(guild_id).await,
+        )
     {
         respond(ctx, &command, "Only the DJ can do that.").await;
         return;
@@ -766,9 +760,7 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             _ => Err("Usage: /move <from> <to>".to_owned()),
         },
         "skipto" => match integer_named(&command, "position") {
-            Some(position) => {
-                actions::skip_to(&songbird, guild_id, position.max(1) as usize).await
-            }
+            Some(position) => actions::skip_to(&songbird, guild_id, position.max(1) as usize).await,
             None => Err("Usage: /skipto <position>".to_owned()),
         },
         "seek" => {
@@ -847,7 +839,11 @@ async fn short_now_playing(guild_id: GuildId) -> Result<String, String> {
         return Err("Nothing is playing.".to_owned());
     };
     let mut text = format!("Now playing · {}", current.title);
-    if let Some(artist) = current.artist.as_deref().filter(|artist| !artist.trim().is_empty()) {
+    if let Some(artist) = current
+        .artist
+        .as_deref()
+        .filter(|artist| !artist.trim().is_empty())
+    {
         text.push_str(&format!(" — {artist}"));
     }
     Ok(text)
@@ -864,10 +860,7 @@ async fn short_queue(guild_id: GuildId) -> String {
 
 /// `/jumpsongs` and the `jumpsongs` word: turn skipping on or off for panel
 /// jumps, or set it explicitly when the slash command carries a value.
-async fn change_jump_mode(
-    guild_id: GuildId,
-    enabled: Option<bool>,
-) -> Result<String, String> {
+async fn change_jump_mode(guild_id: GuildId, enabled: Option<bool>) -> Result<String, String> {
     let enabled = match enabled {
         Some(enabled) => enabled,
         None => !settings::jump_skips(guild_id).await,
@@ -941,10 +934,7 @@ fn setting_error(err: anyhow::Error) -> String {
 }
 
 /// `/djrole`: remember the role and turn enforcement on, or forget both.
-async fn set_dj_role_command(
-    guild_id: GuildId,
-    role: Option<RoleId>,
-) -> Result<String, String> {
+async fn set_dj_role_command(guild_id: GuildId, role: Option<RoleId>) -> Result<String, String> {
     match role {
         Some(role) => {
             settings::set_dj_role(guild_id, Some(role))
@@ -1284,13 +1274,7 @@ async fn open_search_from_text(
     let hits = match search::search_songs(query, 10).await {
         Ok(hits) => hits,
         Err(err) => {
-            feedback(
-                ctx,
-                guild_id,
-                channel_id,
-                actions::search_down(err),
-            )
-            .await;
+            feedback(ctx, guild_id, channel_id, actions::search_down(err)).await;
             return;
         }
     };
@@ -1648,15 +1632,7 @@ async fn handle_search_component(ctx: &Context, component: &ComponentInteraction
         // Keep the picker so the user can retry once they have joined voice.
         Err(text) => {
             warn!(%guild_id, error = %text, "could not queue a search result");
-            edit_picker(
-                ctx,
-                component,
-                ephemeral,
-                channel_id,
-                message_id,
-                text,
-            )
-            .await;
+            edit_picker(ctx, component, ephemeral, channel_id, message_id, text).await;
         }
     }
 }
@@ -1929,7 +1905,8 @@ fn commands() -> Vec<CreateCommand> {
                 "delete_channel",
                 "Also delete the channel /setup created",
             )),
-        CreateCommand::new("commands").description("Send you the list of commands in a direct message"),
+        CreateCommand::new("commands")
+            .description("Send you the list of commands in a direct message"),
         CreateCommand::new("join").description("Join your current voice channel"),
         CreateCommand::new("leave").description("Disconnect and clear the queue"),
         CreateCommand::new("stay")
@@ -2044,10 +2021,14 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommand::new("volume")
             .description("Set the volume (0-200%)")
             .add_option(
-                CreateCommandOption::new(CommandOptionType::Integer, "percent", "Volume percentage")
-                    .required(true)
-                    .min_int_value(0)
-                    .max_int_value(200),
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "percent",
+                    "Volume percentage",
+                )
+                .required(true)
+                .min_int_value(0)
+                .max_int_value(200),
             ),
         CreateCommand::new("loop").description("Toggle looping the current track"),
         CreateCommand::new("shuffle").description("Shuffle the queue"),
@@ -2104,9 +2085,13 @@ fn commands() -> Vec<CreateCommand> {
                     .min_int_value(1),
             )
             .add_option(
-                CreateCommandOption::new(CommandOptionType::Integer, "to", "Position to move it to")
-                    .required(true)
-                    .min_int_value(1),
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "to",
+                    "Position to move it to",
+                )
+                .required(true)
+                .min_int_value(1),
             ),
         CreateCommand::new("skipto")
             .description("Play a queued track now, keeping the ones it skips over")
@@ -2151,7 +2136,8 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
 
-    let token = env::var("TAYAMA_TOKEN").map_err(|_| anyhow::anyhow!("TAYAMA_TOKEN is required"))?;
+    let token =
+        env::var("TAYAMA_TOKEN").map_err(|_| anyhow::anyhow!("TAYAMA_TOKEN is required"))?;
 
     stats::spawn_stats();
     // The queue is in memory, so anything left in the attachment folder is an
@@ -2182,7 +2168,12 @@ async fn main() -> anyhow::Result<()> {
         .register_songbird()
         .await?;
 
-    let songbird = client.data.read().await.get::<songbird::SongbirdKey>().cloned();
+    let songbird = client
+        .data
+        .read()
+        .await
+        .get::<songbird::SongbirdKey>()
+        .cloned();
     let shards = Arc::clone(&client.shard_manager);
     tokio::spawn(async move {
         stop_requested().await;
@@ -2205,10 +2196,12 @@ async fn main() -> anyhow::Result<()> {
 
     info!("starting bot");
     match client.start().await {
-        Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => Err(anyhow::anyhow!(
-            "The bot's Message Content intent is off. Turn it on in the developer portal \
+        Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => {
+            Err(anyhow::anyhow!(
+                "The bot's Message Content intent is off. Turn it on in the developer portal \
              (Bot, Privileged Gateway Intents), or set ENABLE_TEXT_REQUESTS=false."
-        )),
+            ))
+        }
         result => Ok(result?),
     }
 }
@@ -2349,11 +2342,23 @@ mod tests {
         }
         assert!(is_public_result("playlist", Some("play")));
         for action in ["save", "add", "show", "list", "delete"] {
-            assert!(!is_public_result("playlist", Some(action)), "playlist {action}");
+            assert!(
+                !is_public_result("playlist", Some(action)),
+                "playlist {action}"
+            );
         }
         for name in [
-            "leave", "queue", "nowplaying", "search", "stay", "jumpsongs", "djrole", "djmode", "setup",
-            "teardown", "requestchannel",
+            "leave",
+            "queue",
+            "nowplaying",
+            "search",
+            "stay",
+            "jumpsongs",
+            "djrole",
+            "djmode",
+            "setup",
+            "teardown",
+            "requestchannel",
         ] {
             assert!(!is_public_result(name, None), "{name}");
         }

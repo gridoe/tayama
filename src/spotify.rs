@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 const EMBED: &str = "https://open.spotify.com/embed";
@@ -78,7 +78,10 @@ fn kind_of(value: &str) -> Option<Kind> {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|character| character.is_ascii_alphanumeric())
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
 }
 
 /// Fetch the embed page and read the collection out of it.
@@ -116,7 +119,8 @@ fn parse_embed(html: &str, limit: usize) -> Result<Collection> {
                 .get("entityType")
                 .and_then(Value::as_str)
                 .is_none_or(|kind| kind == "track");
-            let (Some(title), Some(artist)) = (string_at(item, "title"), string_at(item, "subtitle"))
+            let (Some(title), Some(artist)) =
+                (string_at(item, "title"), string_at(item, "subtitle"))
             else {
                 continue;
             };

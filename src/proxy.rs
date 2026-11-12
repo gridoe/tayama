@@ -170,7 +170,11 @@ async fn serve(mut socket: TcpStream, state: Arc<State>, client: Client) -> Resu
         // Forward each piece as it arrives: waiting for the whole range would
         // delay the first audio byte and hold a megabyte in memory per track.
         let mut received = 0_u64;
-        while let Some(chunk) = response.chunk().await.context("upstream stopped mid-range")? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .context("upstream stopped mid-range")?
+        {
             if chunk.is_empty() {
                 break;
             }
@@ -220,12 +224,7 @@ async fn fetch_chunk(
     Ok(response)
 }
 
-async fn get_range(
-    client: &Client,
-    url: &str,
-    start: u64,
-    end: u64,
-) -> Result<reqwest::Response> {
+async fn get_range(client: &Client, url: &str, start: u64, end: u64) -> Result<reqwest::Response> {
     client
         .get(url)
         .header("Range", format!("bytes={start}-{end}"))

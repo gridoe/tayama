@@ -16,9 +16,9 @@ pub fn spawn_stats() {
             tokio::time::sleep(SAMPLE_EVERY).await;
             let now = cpu_ticks();
             let rss_mb = rss_mb();
-            let cpu_pct = now.saturating_sub(last) as f64 / TICKS_PER_SEC
-                / SAMPLE_EVERY.as_secs_f64()
-                * 100.0;
+            let cpu_pct =
+                now.saturating_sub(last) as f64 / TICKS_PER_SEC / SAMPLE_EVERY.as_secs_f64()
+                    * 100.0;
             last = now;
             info!(target: "stats", rss_mb, cpu_pct, "STATS");
         }

@@ -524,7 +524,12 @@ pub async fn anchor_floating(guild_id: GuildId, channel: ChannelId) {
 /// Only a message newer than the player sits under it (ids are time-ordered),
 /// and the bot's own component messages (a fresh player) never count, so a
 /// repost cannot set off another.
-fn pushes_player_up(player: MessageId, message: MessageId, from_me: bool, has_components: bool) -> bool {
+fn pushes_player_up(
+    player: MessageId,
+    message: MessageId,
+    from_me: bool,
+    has_components: bool,
+) -> bool {
     message > player && !(from_me && has_components)
 }
 
@@ -561,7 +566,10 @@ async fn bump(guild_id: GuildId, panel: &Arc<Panel>) {
 
     let mut inner = panel.inner.lock().await;
     let now = Instant::now();
-    if inner.broken || !is_current(guild_id, panel) || !bump_due(inner.bump_after, inner.last_bump, now) {
+    if inner.broken
+        || !is_current(guild_id, panel)
+        || !bump_due(inner.bump_after, inner.last_bump, now)
+    {
         return;
     }
     inner.bump_after = None;
@@ -682,13 +690,18 @@ pub async fn teardown(
         let _ = channel_id.delete_message(&ctx.http, message_id).await;
         if delete_channel {
             let name = {
-                ctx.cache
-                    .guild(guild_id)
-                    .and_then(|guild| guild.channels.get(&channel_id).map(|channel| channel.name.clone()))
+                ctx.cache.guild(guild_id).and_then(|guild| {
+                    guild
+                        .channels
+                        .get(&channel_id)
+                        .map(|channel| channel.name.clone())
+                })
             };
             match channel_id.delete(&ctx.http).await {
                 Ok(_) => deleted = Some(name.unwrap_or_else(|| channel_id.to_string())),
-                Err(err) => warn!(%channel_id, error = %err, "could not delete the managed channel"),
+                Err(err) => {
+                    warn!(%channel_id, error = %err, "could not delete the managed channel")
+                }
             }
         }
     }
@@ -1078,7 +1091,9 @@ async fn view(guild_id: GuildId) -> View {
         current,
         loading,
         // Quantised so the payload only changes when the clock visibly moves.
-        position: Duration::from_secs(snapshot.position.as_secs() / POSITION_QUANTUM * POSITION_QUANTUM),
+        position: Duration::from_secs(
+            snapshot.position.as_secs() / POSITION_QUANTUM * POSITION_QUANTUM,
+        ),
         paused: snapshot.paused,
         looping: snapshot.looping,
         autoplay: snapshot.autoplay,
@@ -1091,7 +1106,11 @@ async fn view(guild_id: GuildId) -> View {
 /// The fallback cover when YouTube Music's own artwork is unknown, in the
 /// shape of the video: 16:9 for a wide one, otherwise the 4:3 image.
 fn cover(video_id: &str, wide: Option<bool>) -> String {
-    let size = if wide == Some(false) { "hqdefault" } else { "hq720" };
+    let size = if wide == Some(false) {
+        "hqdefault"
+    } else {
+        "hq720"
+    };
     format!("https://i.ytimg.com/vi/{video_id}/{size}.jpg")
 }
 
@@ -1246,14 +1265,32 @@ fn components(view: &View) -> Vec<CreateActionRow> {
     // panel even.
     let mut rows = vec![
         CreateActionRow::Buttons(vec![
-            control("panel:prev", "previous", "Previous", ButtonStyle::Secondary, idle),
-            control("panel:toggle", toggle_icon, toggle_label, ButtonStyle::Secondary, idle),
+            control(
+                "panel:prev",
+                "previous",
+                "Previous",
+                ButtonStyle::Secondary,
+                idle,
+            ),
+            control(
+                "panel:toggle",
+                toggle_icon,
+                toggle_label,
+                ButtonStyle::Secondary,
+                idle,
+            ),
             control("panel:next", "next", "Next", ButtonStyle::Secondary, idle),
         ]),
         CreateActionRow::Buttons(vec![
             control("panel:loop", "repeat", "Repeat", mode(view.looping), idle),
             // A setting, not a transport control: usable even when idle.
-            control("panel:autoplay", "autoplay", "Autoplay", mode(view.autoplay), false),
+            control(
+                "panel:autoplay",
+                "autoplay",
+                "Autoplay",
+                mode(view.autoplay),
+                false,
+            ),
             control("panel:stop", "stop", "Stop", ButtonStyle::Secondary, idle),
         ]),
     ];
@@ -1395,7 +1432,9 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
                 return Err("Nothing is playing.".to_owned());
             }
             if snapshot.paused {
-                actions::resume(guild_id).await.map(|_| "Resumed".to_owned())
+                actions::resume(guild_id)
+                    .await
+                    .map(|_| "Resumed".to_owned())
             } else {
                 actions::pause(guild_id).await.map(|_| "Paused".to_owned())
             }
@@ -1459,11 +1498,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        ACCENT_IDLE, ACCENT_PLAYING, Kind, EDIT_LIMIT, EDIT_WINDOW, Edits, FILLED,
-        MIN_BUMP_GAP, SEGMENTS, View, action_for, bar, bump_due, pushes_player_up, render,
+        ACCENT_IDLE, ACCENT_PLAYING, EDIT_LIMIT, EDIT_WINDOW, Edits, FILLED, Kind, MIN_BUMP_GAP,
+        SEGMENTS, View, action_for, bar, bump_due, pushes_player_up, render,
     };
-    use serenity::all::MessageId;
     use crate::queue::{Current, Queued, RequestedBy, Source};
+    use serenity::all::MessageId;
     use serenity::all::{ComponentInteractionDataKind, UserId};
 
     fn current(video_id: Option<&str>) -> Current {
@@ -1509,7 +1548,10 @@ mod tests {
         assert!(!description.contains(FILLED), "no bar for a live stream");
 
         // Paused and loading say so, as they do for any track.
-        assert_eq!(embed_json(&sample(Some(live.clone()), true))["author"]["name"], "Paused");
+        assert_eq!(
+            embed_json(&sample(Some(live.clone()), true))["author"]["name"],
+            "Paused"
+        );
         let mut loading = sample(Some(live), false);
         loading.loading = true;
         assert_eq!(embed_json(&loading)["author"]["name"], "Loading");
@@ -1570,12 +1612,21 @@ mod tests {
         for _ in 0..EDIT_LIMIT - 1 {
             assert!(edits.allow(start, EDIT_LIMIT - 1));
         }
-        assert!(!edits.allow(start, EDIT_LIMIT - 1), "the clock stops at its share");
+        assert!(
+            !edits.allow(start, EDIT_LIMIT - 1),
+            "the clock stops at its share"
+        );
         assert_eq!(edits.free_in(start, EDIT_LIMIT), Duration::ZERO);
-        assert!(edits.allow(start, EDIT_LIMIT), "the action gets the reserved edit");
+        assert!(
+            edits.allow(start, EDIT_LIMIT),
+            "the action gets the reserved edit"
+        );
         // Full now: the next action learns how long to wait, not just "no".
         let later = start + Duration::from_secs(1);
-        assert_eq!(edits.free_in(later, EDIT_LIMIT), EDIT_WINDOW - Duration::from_secs(1));
+        assert_eq!(
+            edits.free_in(later, EDIT_LIMIT),
+            EDIT_WINDOW - Duration::from_secs(1)
+        );
     }
 
     #[test]
@@ -1607,14 +1658,22 @@ mod tests {
         let (floating, _) = render(&view, Kind::Floating);
         let dedicated = serde_json::to_value(&dedicated).expect("embed");
         let floating = serde_json::to_value(&floating).expect("embed");
-        assert!(dedicated["description"].as_str().unwrap_or_default().starts_with("Type a song name"));
+        assert!(
+            dedicated["description"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Type a song name")
+        );
         assert_eq!(floating["description"], "Use /play to add a song.");
     }
 
     #[test]
     fn only_playing_is_coloured_and_every_button_is_grey() {
         let playing = sample(Some(current(None)), false);
-        assert_eq!(embed_json(&playing)["color"], serde_json::json!(ACCENT_PLAYING));
+        assert_eq!(
+            embed_json(&playing)["color"],
+            serde_json::json!(ACCENT_PLAYING)
+        );
         // Two button rows; no jump menu with an empty queue.
         assert_eq!(rows_json(&playing).as_array().map(Vec::len), Some(2));
 
@@ -1639,8 +1698,15 @@ mod tests {
             .flat_map(|row| row["components"].as_array().expect("buttons"))
             .map(|button| button["label"].as_str().unwrap_or_default())
             .collect();
-        assert_eq!(labels, ["Previous", "Play", "Next", "Repeat", "Autoplay", "Stop"]);
-        assert!(!serde_json::to_string(&rows).expect("json").contains("\"emoji\""));
+        assert_eq!(
+            labels,
+            ["Previous", "Play", "Next", "Repeat", "Autoplay", "Stop"]
+        );
+        assert!(
+            !serde_json::to_string(&rows)
+                .expect("json")
+                .contains("\"emoji\"")
+        );
     }
 
     #[test]
@@ -1652,7 +1718,10 @@ mod tests {
         assert_eq!(lines[0], "Ryokuoushoku Shakai");
         assert!(lines[1].starts_with("1:20  "));
         assert!(lines[1].contains(FILLED));
-        assert!(lines[1].ends_with("  3:44"), "the full length, not the time left");
+        assert!(
+            lines[1].ends_with("  3:44"),
+            "the full length, not the time left"
+        );
         assert_eq!(lines[2], "-# Requested by iv");
         assert_eq!(embed["title"], "Hana ni Natte");
         assert!(
@@ -1713,13 +1782,22 @@ mod tests {
         // A queue worth jumping into gets its own menu.
         let rows = rows_json(&view);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
-        assert_eq!(rows[0]["components"][0]["placeholder"], "Up Next", "the menu comes first");
-        assert_eq!(rows[0]["components"][0]["options"][0]["description"], "Artist · 2:00");
+        assert_eq!(
+            rows[0]["components"][0]["placeholder"], "Up Next",
+            "the menu comes first"
+        );
+        assert_eq!(
+            rows[0]["components"][0]["options"][0]["description"],
+            "Artist · 2:00"
+        );
 
         // A long title and artist are cut together, keeping the length.
         view.queue[0].title = "Catch Me Outside 2".to_owned();
         view.queue[0].artist = Some("Ski Mask the Slump God".to_owned());
-        let value = embed_json(&view)["fields"][0]["value"].as_str().unwrap_or_default().to_owned();
+        let value = embed_json(&view)["fields"][0]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let first = value.lines().next().unwrap_or_default();
         assert!(first.ends_with("… · 2:00"), "{first}");
         assert!(first.starts_with("1\\. Catch Me"), "{first}");
@@ -1782,7 +1860,10 @@ mod tests {
 
         let mut idle = sample(None, false);
         idle.flash = view.flash.clone();
-        assert_eq!(embed_json(&idle)["footer"]["text"], "Added to queue · Hana ni Natte");
+        assert_eq!(
+            embed_json(&idle)["footer"]["text"],
+            "Added to queue · Hana ni Natte"
+        );
     }
 
     #[test]
@@ -1815,17 +1896,17 @@ mod tests {
     fn preview() {
         let cases = [
             ("idle", sample(None, false)),
-            (
-                "playing",
-                sample(Some(current(Some("dQw4w9WgXcQ"))), false),
-            ),
+            ("playing", sample(Some(current(Some("dQw4w9WgXcQ"))), false)),
             ("paused", sample(Some(current(Some("dQw4w9WgXcQ"))), true)),
         ];
         for (label, view) in cases {
             let (embed, rows) = render(&view, Kind::Dedicated);
             let embed = serde_json::to_value(&embed).expect("embed");
             println!("\n=== {label} ===");
-            println!("author:      {}", embed["author"]["name"].as_str().unwrap_or(""));
+            println!(
+                "author:      {}",
+                embed["author"]["name"].as_str().unwrap_or("")
+            );
             println!("title:       {}", embed["title"].as_str().unwrap_or(""));
             println!("description:");
             println!("{}", embed["description"].as_str().unwrap_or(""));
@@ -1835,7 +1916,10 @@ mod tests {
                     println!("{}", field["value"].as_str().unwrap_or(""));
                 }
             }
-            println!("footer:      {}", embed["footer"]["text"].as_str().unwrap_or(""));
+            println!(
+                "footer:      {}",
+                embed["footer"]["text"].as_str().unwrap_or("")
+            );
             let rows = serde_json::to_value(&rows).expect("components");
             println!("components:  {rows}");
         }
@@ -1897,7 +1981,10 @@ mod tests {
         assert_eq!(rows[1]["components"][1]["style"], serde_json::json!(1));
         assert_eq!(rows[1]["components"][0]["style"], serde_json::json!(2));
         view.looping = true;
-        assert_eq!(rows_json(&view)[1]["components"][0]["style"], serde_json::json!(1));
+        assert_eq!(
+            rows_json(&view)[1]["components"][0]["style"],
+            serde_json::json!(1)
+        );
     }
 
     #[test]
@@ -1906,7 +1993,10 @@ mod tests {
         let long_ago = start;
         let later = start + MIN_BUMP_GAP + Duration::from_secs(1);
 
-        assert!(!bump_due(None, long_ago, later), "nothing was posted under it");
+        assert!(
+            !bump_due(None, long_ago, later),
+            "nothing was posted under it"
+        );
         let due = later + Duration::from_secs(2);
         assert!(!bump_due(Some(due), long_ago, later), "chat is still going");
         assert!(bump_due(Some(due), long_ago, due));
@@ -1920,11 +2010,23 @@ mod tests {
     fn only_other_messages_push_the_player_up() {
         let player = MessageId::new(10);
         assert!(!pushes_player_up(player, player, true, true));
-        assert!(!pushes_player_up(player, MessageId::new(9), true, false), "the answer above it");
-        assert!(!pushes_player_up(player, MessageId::new(11), true, true), "a fresh player");
-        assert!(pushes_player_up(player, MessageId::new(11), true, false), "an answer");
+        assert!(
+            !pushes_player_up(player, MessageId::new(9), true, false),
+            "the answer above it"
+        );
+        assert!(
+            !pushes_player_up(player, MessageId::new(11), true, true),
+            "a fresh player"
+        );
+        assert!(
+            pushes_player_up(player, MessageId::new(11), true, false),
+            "an answer"
+        );
         assert!(pushes_player_up(player, MessageId::new(11), false, false));
-        assert!(pushes_player_up(player, MessageId::new(11), false, true), "another bot's buttons");
+        assert!(
+            pushes_player_up(player, MessageId::new(11), false, true),
+            "another bot's buttons"
+        );
     }
 
     #[test]

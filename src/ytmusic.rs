@@ -302,7 +302,10 @@ fn radio_hits(response: &Value, seed: &str, limit: usize) -> Vec<SongHit> {
                     .get("shortBylineText")
                     .and_then(runs_text)
                     .unwrap_or_default(),
-                duration: row.get("lengthText").and_then(runs_text).unwrap_or_default(),
+                duration: row
+                    .get("lengthText")
+                    .and_then(runs_text)
+                    .unwrap_or_default(),
             })
         })
         .take(limit)
@@ -600,6 +603,9 @@ mod tests {
         let video = super::info_in(&response, "video");
         assert_eq!(video.cover, None, "a still is not album art");
         assert_eq!(video.artist.as_deref(), Some("Rick Astley"));
-        assert_eq!(super::info_in(&response, "missing"), super::TrackInfo::default());
+        assert_eq!(
+            super::info_in(&response, "missing"),
+            super::TrackInfo::default()
+        );
     }
 }

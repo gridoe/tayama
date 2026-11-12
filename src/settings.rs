@@ -435,11 +435,7 @@ pub async fn panels() -> Vec<(GuildId, ChannelId, MessageId)> {
 }
 
 /// Record a freshly deployed panel together with the channel it manages.
-pub async fn set_setup(
-    guild_id: GuildId,
-    channel: ChannelId,
-    message: MessageId,
-) -> Result<()> {
+pub async fn set_setup(guild_id: GuildId, channel: ChannelId, message: MessageId) -> Result<()> {
     let mut state = STATE.lock().await;
     let mut settings = state.get_or_insert_with(load).clone();
     let entry = settings
@@ -619,10 +615,7 @@ mod tests {
         assert_eq!(defaults.autoplay_batch, super::AUTOPLAY_BATCH_DEFAULT);
         assert_eq!(defaults.autoplay_guard, super::AUTOPLAY_GUARD_DEFAULT);
         // Defaults are left out of the file, as every other default is.
-        assert_eq!(
-            serde_json::to_string(&defaults).expect("serialise"),
-            "{}"
-        );
+        assert_eq!(serde_json::to_string(&defaults).expect("serialise"), "{}");
 
         let guild = GuildSettings {
             autoplay_batch: 30,
@@ -642,7 +635,8 @@ mod tests {
         use serenity::all::GuildId;
 
         let _guard = TEST_LOCK.lock().await;
-        let dir = std::env::temp_dir().join(format!("tayama-settings-radio-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tayama-settings-radio-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::set_test_path(Some(dir.join("settings.json")));
         super::forget_cache().await;
@@ -651,8 +645,14 @@ mod tests {
         super::set_autoplay_batch(guild, 99).await.expect("batch");
         super::set_autoplay_guard(guild, 999).await.expect("guard");
         super::forget_cache().await;
-        assert_eq!(super::autoplay_batch(guild).await, super::AUTOPLAY_BATCH_MAX);
-        assert_eq!(super::autoplay_guard(guild).await, super::AUTOPLAY_GUARD_MAX);
+        assert_eq!(
+            super::autoplay_batch(guild).await,
+            super::AUTOPLAY_BATCH_MAX
+        );
+        assert_eq!(
+            super::autoplay_guard(guild).await,
+            super::AUTOPLAY_GUARD_MAX
+        );
 
         super::set_autoplay_batch(guild, 0).await.expect("batch");
         super::set_autoplay_guard(guild, 0).await.expect("guard");
@@ -710,7 +710,8 @@ mod tests {
         use serenity::all::{ChannelId, GuildId};
 
         let _guard = TEST_LOCK.lock().await;
-        let dir = std::env::temp_dir().join(format!("tayama-settings-cache-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tayama-settings-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::set_test_path(Some(dir.join("settings.json")));
         super::forget_cache().await;
@@ -749,14 +750,17 @@ mod tests {
         use serenity::all::{GuildId, RoleId};
 
         let _guard = TEST_LOCK.lock().await;
-        let dir = std::env::temp_dir().join(format!("tayama-settings-restart-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tayama-settings-restart-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::set_test_path(Some(dir.join("settings.json")));
         super::forget_cache().await;
 
         let guild = GuildId::new(4343);
         super::set_autoplay(guild, true).await.expect("autoplay");
-        super::set_jump_skips(guild, false).await.expect("jumpsongs");
+        super::set_jump_skips(guild, false)
+            .await
+            .expect("jumpsongs");
         super::set_dj_role(guild, Some(RoleId::new(77)))
             .await
             .expect("dj role");
@@ -792,7 +796,8 @@ mod tests {
         use serenity::all::{ChannelId, GuildId, MessageId};
 
         let _guard = TEST_LOCK.lock().await;
-        let dir = std::env::temp_dir().join(format!("tayama-settings-floating-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tayama-settings-floating-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::set_test_path(Some(dir.join("settings.json")));
         super::forget_cache().await;

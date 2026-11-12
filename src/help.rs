@@ -30,11 +30,7 @@ fn to_discord(markdown: &str) -> String {
         if is_header || line.starts_with("|---") || line.starts_with("| ---") {
             continue;
         }
-        let cells: Vec<&str> = line
-            .trim_matches('|')
-            .split('|')
-            .map(str::trim)
-            .collect();
+        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
         out.push(match cells.as_slice() {
             [name, text] => format!("- {name} · {text}"),
             [name, "", text] => format!("- {name} · {text}"),
@@ -96,7 +92,11 @@ mod tests {
         let pages = pages();
         assert!(pages.len() > 1);
         for page in &pages {
-            assert!(page.chars().count() <= 2000, "{} chars", page.chars().count());
+            assert!(
+                page.chars().count() <= 2000,
+                "{} chars",
+                page.chars().count()
+            );
             assert!(page.len() <= PAGE_LIMIT + 1);
         }
     }
@@ -116,7 +116,11 @@ mod tests {
     #[ignore]
     fn print_pages() {
         for (index, page) in pages().iter().enumerate() {
-            println!("===== {} ({} chars)\n{page}", index + 1, page.chars().count());
+            println!(
+                "===== {} ({} chars)\n{page}",
+                index + 1,
+                page.chars().count()
+            );
         }
     }
 

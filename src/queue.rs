@@ -79,7 +79,9 @@ async fn prefetch_next_cover(guild_id: GuildId) {
     let next = {
         let state = state_for(guild_id);
         let queue = state.queue.lock().await;
-        queue.front().and_then(|track| track.source.video_id().map(str::to_owned))
+        queue
+            .front()
+            .and_then(|track| track.source.video_id().map(str::to_owned))
     };
     if let Some(video_id) = next
         && !INFO.contains_key(&video_id)
@@ -448,7 +450,11 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
     let (queue, queue_len) = {
         let queue = state.queue.lock().await;
         (
-            queue.iter().take(SNAPSHOT_QUEUE).cloned().collect::<Vec<_>>(),
+            queue
+                .iter()
+                .take(SNAPSHOT_QUEUE)
+                .cloned()
+                .collect::<Vec<_>>(),
             queue.len(),
         )
     };
@@ -583,7 +589,11 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
             .and_then(|track| track.video_id.clone())
             .into_iter()
             .collect();
-        for id in history.iter().rev().filter_map(|entry| entry.source.video_id()) {
+        for id in history
+            .iter()
+            .rev()
+            .filter_map(|entry| entry.source.video_id())
+        {
             if seeds.len() == 2 {
                 break;
             }
@@ -757,7 +767,12 @@ async fn finish_jump(guild_id: GuildId, target: Queued) -> String {
 pub fn format_clock(duration: Duration) -> String {
     let total = duration.as_secs();
     if total >= 3600 {
-        format!("{}:{:02}:{:02}", total / 3600, (total % 3600) / 60, total % 60)
+        format!(
+            "{}:{:02}:{:02}",
+            total / 3600,
+            (total % 3600) / 60,
+            total % 60
+        )
     } else {
         format!("{}:{:02}", total / 60, total % 60)
     }
@@ -771,7 +786,9 @@ pub fn parse_clock(raw: &str) -> Option<Duration> {
     }
     let mut seconds = 0u64;
     for part in raw.split(':') {
-        seconds = seconds.checked_mul(60)?.checked_add(part.trim().parse().ok()?)?;
+        seconds = seconds
+            .checked_mul(60)?
+            .checked_add(part.trim().parse().ok()?)?;
     }
     (seconds > 0).then(|| Duration::from_secs(seconds))
 }
@@ -828,11 +845,9 @@ async fn build_input(guild_id: GuildId, track: &Queued) -> anyhow::Result<Prepar
                     } else {
                         track.title.clone()
                     },
-                    artist: track
-                        .artist
-                        .clone()
-                        .or(info.artist)
-                        .or_else(|| (!resolved.author.trim().is_empty()).then_some(resolved.author)),
+                    artist: track.artist.clone().or(info.artist).or_else(|| {
+                        (!resolved.author.trim().is_empty()).then_some(resolved.author)
+                    }),
                     duration: None,
                     wide: resolved.wide,
                     cover: info.cover,
@@ -1016,7 +1031,8 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
             Err(err) => {
                 warn!(%guild_id, source = ?track.source, error = %err, "skipping unplayable track");
                 // Say why on the panel, so a track does not just vanish.
-                let reason = resolve::refusal(&err).unwrap_or_else(|| "it couldn't be loaded".to_owned());
+                let reason =
+                    resolve::refusal(&err).unwrap_or_else(|| "it couldn't be loaded".to_owned());
                 panel::flash(guild_id, format!("Skipped {} · {reason}", track.title));
             }
         }
@@ -1171,10 +1187,7 @@ mod tests {
             None
         );
         // Only YouTube links carry a playlist.
-        assert_eq!(
-            playlist_id("https://example.com/playlist?list=PLabc"),
-            None
-        );
+        assert_eq!(playlist_id("https://example.com/playlist?list=PLabc"), None);
         assert_eq!(playlist_id("https://youtu.be/dQw4w9WgXcQ"), None);
     }
 
@@ -1206,7 +1219,11 @@ mod tests {
 
         let mut doubled = page[..3].to_vec();
         doubled.extend(page[..3].iter().cloned());
-        assert_eq!(super::fresh_hits(doubled, &[], 25).len(), 3, "duplicates count once");
+        assert_eq!(
+            super::fresh_hits(doubled, &[], 25).len(),
+            3,
+            "duplicates count once"
+        );
     }
 
     #[test]

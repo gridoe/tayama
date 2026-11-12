@@ -198,9 +198,7 @@ fn playlist_request(raw: &str, playlist: search::Playlist) -> Option<ResolvedReq
     let truncated = playlist
         .total
         .map_or(count >= MAX_PLAYLIST_TRACKS, |total| total > count);
-    let mut label = playlist
-        .title
-        .unwrap_or_else(|| "playlist".to_owned());
+    let mut label = playlist.title.unwrap_or_else(|| "playlist".to_owned());
     if count == 1 {
         // A one-track playlist is just a track; keep the confirmation familiar.
         label = songs[0].title.clone();
@@ -262,9 +260,7 @@ async fn resolve_one(raw: &str) -> Result<ResolvedSource, String> {
         });
     }
 
-    let hits = search::search_songs(raw, 1)
-        .await
-        .map_err(search_down)?;
+    let hits = search::search_songs(raw, 1).await.map_err(search_down)?;
     let Some(hit) = hits.into_iter().next() else {
         return Err(format!("No results for “{raw}”."));
     };
@@ -380,7 +376,10 @@ pub async fn play_saved(
         .await;
     }
     queue::ensure_playing(Arc::clone(songbird), guild_id).await;
-    Ok(format!("Added {} · {name}", crate::tracks_phrase(tracks.len())))
+    Ok(format!(
+        "Added {} · {name}",
+        crate::tracks_phrase(tracks.len())
+    ))
 }
 
 /// Queue a file already saved on the host, with the given title.
@@ -498,11 +497,7 @@ pub async fn remove(guild_id: GuildId, position: usize) -> Result<String, String
 }
 
 /// Reorder the queue; `to` is the track's final position (1-based).
-pub async fn move_track(
-    guild_id: GuildId,
-    from: usize,
-    to: usize,
-) -> Result<String, String> {
+pub async fn move_track(guild_id: GuildId, from: usize, to: usize) -> Result<String, String> {
     let track = queue::move_to(guild_id, from.saturating_sub(1), to.saturating_sub(1)).await?;
     Ok(format!("Moved {} to #{to}", track.title))
 }
@@ -546,12 +541,7 @@ pub async fn seek(guild_id: GuildId, spec: &str) -> Result<String, String> {
         return Err("Nothing is playing.".to_owned());
     };
 
-    match tokio::time::timeout(
-        Duration::from_secs(10),
-        handle.seek(target).result_async(),
-    )
-    .await
-    {
+    match tokio::time::timeout(Duration::from_secs(10), handle.seek(target).result_async()).await {
         Ok(Ok(_)) => Ok(format!("Seeked to · {}", queue::format_clock(target))),
         Ok(Err(err)) => Err(format!("This track can't be seeked: {err}")),
         Err(_) => Err("Seeking took too long.".to_owned()),
@@ -606,7 +596,11 @@ pub async fn now_playing(guild_id: GuildId) -> Result<String, String> {
     };
 
     let mut message = format!("**{}**", current.title);
-    if let Some(artist) = current.artist.as_deref().filter(|artist| !artist.is_empty()) {
+    if let Some(artist) = current
+        .artist
+        .as_deref()
+        .filter(|artist| !artist.is_empty())
+    {
         message.push_str(&format!("\n{artist}"));
     }
     let elapsed = queue::format_clock(snapshot.position);

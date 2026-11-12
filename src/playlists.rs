@@ -141,10 +141,7 @@ fn upsert(
         return Err("Playlist names can't be empty.".to_owned());
     };
     let display = display_name(name).unwrap_or_default();
-    let guild = store
-        .guilds
-        .entry(guild_id.get().to_string())
-        .or_default();
+    let guild = store.guilds.entry(guild_id.get().to_string()).or_default();
     let created = !guild.contains_key(&key);
     if created && guild.len() >= MAX_PLAYLISTS {
         return Err(format!(
@@ -154,12 +151,10 @@ fn upsert(
 
     let dropped = tracks.len().saturating_sub(MAX_SAVED_TRACKS);
     let tracks: Vec<SavedTrack> = tracks.into_iter().take(MAX_SAVED_TRACKS).collect();
-    let entry = guild
-        .entry(key)
-        .or_insert_with(|| Playlist {
-            name: display,
-            tracks: Vec::new(),
-        });
+    let entry = guild.entry(key).or_insert_with(|| Playlist {
+        name: display,
+        tracks: Vec::new(),
+    });
     entry.tracks = tracks;
     Ok(SaveOutcome {
         name: entry.name.clone(),
@@ -179,10 +174,7 @@ fn append(
         return Err("Playlist names can't be empty.".to_owned());
     };
     let display = display_name(name).unwrap_or_default();
-    let guild = store
-        .guilds
-        .entry(guild_id.get().to_string())
-        .or_default();
+    let guild = store.guilds.entry(guild_id.get().to_string()).or_default();
     let created = !guild.contains_key(&key);
     if created && guild.len() >= MAX_PLAYLISTS {
         return Err(format!(
@@ -190,12 +182,10 @@ fn append(
         ));
     }
 
-    let entry = guild
-        .entry(key)
-        .or_insert_with(|| Playlist {
-            name: display,
-            tracks: Vec::new(),
-        });
+    let entry = guild.entry(key).or_insert_with(|| Playlist {
+        name: display,
+        tracks: Vec::new(),
+    });
     let room = MAX_SAVED_TRACKS.saturating_sub(entry.tracks.len());
     let added = tracks.len().min(room);
     let dropped = tracks.len() - added;
@@ -310,13 +300,18 @@ mod tests {
     }
 
     fn tracks(count: usize) -> Vec<SavedTrack> {
-        (0..count).map(|index| track(&format!("id{index}"))).collect()
+        (0..count)
+            .map(|index| track(&format!("id{index}")))
+            .collect()
     }
 
     #[test]
     fn names_are_normalised() {
         assert_eq!(key("  Chill   Vibes ").as_deref(), Some("chill vibes"));
-        assert_eq!(display_name("  Chill   Vibes ").as_deref(), Some("Chill Vibes"));
+        assert_eq!(
+            display_name("  Chill   Vibes ").as_deref(),
+            Some("Chill Vibes")
+        );
         assert_eq!(key("   "), None);
         assert_eq!(display_name(""), None);
         let long = "a".repeat(80);
@@ -396,7 +391,8 @@ mod tests {
 
     #[tokio::test]
     async fn cache_serves_reads_until_it_is_forgotten() {
-        let dir = std::env::temp_dir().join(format!("tayama-playlists-cache-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tayama-playlists-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         super::set_test_path(Some(dir.join("playlists.json")));
         super::forget_cache().await;
@@ -417,10 +413,24 @@ mod tests {
             .tracks
             .push(track("b"));
         super::save_store(&on_disk).expect("the file must rewrite");
-        assert_eq!(super::get(guild, "Cache").await.expect("cached").tracks.len(), 1);
+        assert_eq!(
+            super::get(guild, "Cache")
+                .await
+                .expect("cached")
+                .tracks
+                .len(),
+            1
+        );
 
         super::forget_cache().await;
-        assert_eq!(super::get(guild, "Cache").await.expect("reloaded").tracks.len(), 2);
+        assert_eq!(
+            super::get(guild, "Cache")
+                .await
+                .expect("reloaded")
+                .tracks
+                .len(),
+            2
+        );
 
         super::set_test_path(None);
         super::forget_cache().await;

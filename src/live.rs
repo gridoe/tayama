@@ -182,7 +182,10 @@ fn stitch(segment: &[u8], first: bool, sequence: u32) -> Vec<u8> {
     let mut at = 0;
     while let Some(header) = segment.get(at..at + 8) {
         let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-        let Some(atom) = segment.get(at..at.saturating_add(size)).filter(|_| size >= 8) else {
+        let Some(atom) = segment
+            .get(at..at.saturating_add(size))
+            .filter(|_| size >= 8)
+        else {
             break;
         };
         let keep = match &header[4..8] {
@@ -292,7 +295,10 @@ mod tests {
         // moof > mfhd (version and flags, then sequence 1) > traf.
         let mut mfhd = vec![0, 0, 0, 0];
         mfhd.extend_from_slice(&1u32.to_be_bytes());
-        let moof = atom(b"moof", &[atom(b"mfhd", &mfhd), atom(b"traf", b"t")].concat());
+        let moof = atom(
+            b"moof",
+            &[atom(b"mfhd", &mfhd), atom(b"traf", b"t")].concat(),
+        );
         let segment = [moof, atom(b"mdat", b"audio")].concat();
 
         let stitched = stitch(&segment, false, 7);

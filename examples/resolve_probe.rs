@@ -12,7 +12,9 @@ mod resolve;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let raw = std::env::args().nth(1).unwrap_or_else(|| "dQw4w9WgXcQ".to_owned());
+    let raw = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "dQw4w9WgXcQ".to_owned());
     let video_id = raw
         .rsplit(['=', '/'])
         .next()
@@ -34,7 +36,8 @@ async fn main() -> anyhow::Result<()> {
         started.elapsed()
     );
 
-    let proxy = proxy::Proxy::start(resolved.url, resolved.mime, resolved.length, Some(video_id)).await?;
+    let proxy =
+        proxy::Proxy::start(resolved.url, resolved.mime, resolved.length, Some(video_id)).await?;
     println!("proxy listening on {}", proxy.url());
 
     // Ask for 64 KiB through the proxy, exactly the way a player would.

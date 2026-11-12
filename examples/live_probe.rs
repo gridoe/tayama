@@ -35,9 +35,16 @@ async fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     let resolved = resolve::resolve(&video_id).await?;
     anyhow::ensure!(resolved.live, "{video_id} is not live");
-    println!("live: {} by {} ({:?})", resolved.title, resolved.author, started.elapsed());
+    println!(
+        "live: {} by {} ({:?})",
+        resolved.title,
+        resolved.author,
+        started.elapsed()
+    );
 
-    let Input::Live(LiveInput::Raw(stream), _) = live::open(resolved.url, video_id, || println!("the broadcast ended")) else {
+    let Input::Live(LiveInput::Raw(stream), _) =
+        live::open(resolved.url, video_id, || println!("the broadcast ended"))
+    else {
         anyhow::bail!("expected a raw live input");
     };
 
@@ -55,14 +62,17 @@ async fn main() -> anyhow::Result<()> {
             .default_track()
             .ok_or_else(|| anyhow::anyhow!("no audio track"))?
             .clone();
-        let mut decoder =
-            symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+        let mut decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())?;
 
         let decoding = Instant::now();
         let (mut packets, mut frames, mut rate) = (0u64, 0u64, 0u32);
         while frames < u64::from(rate.max(1)) * listen || rate == 0 {
             let packet = format.next_packet().map_err(|err| {
-                anyhow::anyhow!("reading stopped after {:.1} s: {err}", frames as f64 / f64::from(rate.max(1)))
+                anyhow::anyhow!(
+                    "reading stopped after {:.1} s: {err}",
+                    frames as f64 / f64::from(rate.max(1))
+                )
             })?;
             let audio = decoder.decode(&packet)?;
             rate = audio.spec().rate;

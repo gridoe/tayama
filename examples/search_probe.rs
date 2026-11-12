@@ -16,7 +16,11 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "hana ni natte".to_owned());
     let started = std::time::Instant::now();
     let hits = ytmusic::search_songs(&query, 5).await?;
-    println!("{query:?} -> {} hits in {:?}", hits.len(), started.elapsed());
+    println!(
+        "{query:?} -> {} hits in {:?}",
+        hits.len(),
+        started.elapsed()
+    );
     for (index, hit) in hits.iter().enumerate() {
         println!(
             "{}. {} — {} [{}] https://www.youtube.com/watch?v={}",
