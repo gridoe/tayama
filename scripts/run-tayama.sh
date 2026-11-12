@@ -8,6 +8,7 @@
 #   TAYAMA_HOST       the board, e.g. root@raspberrypi.local (or in scripts/deploy.env)
 #   TAYAMA_REMOTE_DIR default /opt/tayama
 #   TAYAMA_ENV_FILE   local file with TAYAMA_TOKEN etc. (default: scripts/tayama.env)
+#   TAYAMA_SAMPLE     audio file to play (default: a 20-second tone, needs ffmpeg)
 #   TAYAMA_VOICE_ID / TAYAMA_FILE / TAYAMA_GUILD_ID are read from the env file on the Pi
 set -euo pipefail
 
@@ -32,7 +33,14 @@ echo "==> copying binary"
 ssh "$HOST" "mkdir -p '$REMOTE_DIR'"
 scp -q "$BIN" "$HOST:$REMOTE_DIR/tayama"
 scp -q "$ENV_FILE" "$HOST:$REMOTE_DIR/tayama.env"
-scp -q "$(dirname "$0")/../assets/sample.ogg" "$HOST:$REMOTE_DIR/sample.ogg"
+# The audio to play: $TAYAMA_SAMPLE, or a 20-second tone made here.
+SAMPLE="${TAYAMA_SAMPLE:-}"
+if [[ -z "$SAMPLE" ]]; then
+    SAMPLE="$(mktemp --suffix=.ogg)"
+    trap 'rm -f "$SAMPLE"' EXIT
+    ffmpeg -loglevel error -y -f lavfi -i sine=frequency=440:duration=20 -c:a libopus "$SAMPLE"
+fi
+scp -q "$SAMPLE" "$HOST:$REMOTE_DIR/sample.ogg"
 ssh "$HOST" "chmod 755 '$REMOTE_DIR/tayama'; chmod 600 '$REMOTE_DIR/tayama.env'"
 
 echo "==> running for ${SECONDS_TO_RUN}s"
