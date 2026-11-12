@@ -22,6 +22,9 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 > [!NOTE]
 > tayama is a personal bot. It is used every day on one Orange Pi 3 LTS in a handful of servers, and hasn't been tried much anywhere else.
 
+> [!IMPORTANT]
+> tayama doesn't use any official API to get its music. It talks to YouTube and YouTube Music through the private API their own apps use, and reads Spotify links from Spotify's public embed page. Playing YouTube this way is against YouTube's Terms of Service. tayama is meant for personal use in your own servers, at your own risk.
+
 ## Getting started
 
 ### 1. Make a Discord bot
@@ -142,6 +145,7 @@ tayama is before 1.0 and changes whenever the bot needs something.
 - YouTube changes its private API without warning. When it does, playback or search can break until `src/resolve.rs` or `src/ytmusic.rs` is updated.
 - The panel is an embed with buttons. Discord's newer message layouts aren't in a released serenity yet.
 - One panel channel per server.
+- While a live stream waits for new audio, the panel and its buttons don't respond. The bot checks after 10 seconds whether the broadcast has ended, and moves on if it has.
 
 [docs/CHECKLIST.md](docs/CHECKLIST.md) is a list of things to try in Discord after a deploy, and [docs/RESULTS.md](docs/RESULTS.md) has the measurements on the Pi.
 
