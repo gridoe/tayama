@@ -51,7 +51,7 @@ By default the board runs the bot in Docker. `deploy.sh` copies the binary, `scr
 
 With `TAYAMA_DEPLOY=service` it runs as a systemd service instead. `scripts/tayama.service` runs `/opt/tayama/tayama` with the same env file, restarts it after 5 seconds and limits glibc's malloc arenas. The data then lives in `/opt/tayama/data`. Either way, `deploy.sh` stops the other one first, since one token can't be connected twice.
 
-`TAYAMA_HOST` and `TAYAMA_SSH_KEY` tell it which board to use and how to log in. `scripts/tayama.env` is the local copy of the env file. It can start as a copy of `.env.example`, and git ignores it because it holds the token.
+`TAYAMA_HOST` names the board, such as `root@raspberrypi.local`, and `TAYAMA_SSH_KEY` the key to log in with. Either can be kept in `scripts/deploy.env`, which git ignores. `scripts/tayama.env` is the local copy of the env file. It can start as a copy of `.env.example`, and git ignores it because it holds the token.
 
 ## Measuring
 

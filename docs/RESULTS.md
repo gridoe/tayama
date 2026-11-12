@@ -3,7 +3,7 @@
 Numbers from the Pi Tayama runs on. M1–M3 are the first build, before search,
 the panel and the rest existed; M4 is the dependency and allocation slimming.
 
-Measurements taken on the Orange Pi 3 LTS (`raspberrypi.local`, 4× Cortex-A53 @1.8 GHz,
+Measurements taken on the Orange Pi 3 LTS (4× Cortex-A53 @1.8 GHz,
 1.9 GB RAM, Ubuntu 22.04, glibc 2.35).
 
 **Verdict: GO.** A native Rust bot ran 11 minutes of YouTube Music audio on the Pi
@@ -37,7 +37,7 @@ Measured 2026-10-20 ~23:05 EEST, idle (nobody playing).
 
 ## M1 — voice + Opus passthrough (local file)
 
-2026-10-20 20:53:56–20:54:20 UTC, channel `CHANNEL_ID` ("General").
+2026-10-20 20:53:56–20:54:20 UTC, in a test voice channel.
 
 | Metric | Result |
 |---|---|

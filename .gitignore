@@ -1,3 +1,4 @@
 target/
 scripts/tayama.env
 .env
+scripts/deploy.env

@@ -11,14 +11,19 @@
 # TAYAMA_DEPLOY=service: the old binary is replaced by rename, so the running
 # process never sees "text file busy" and a failed copy cannot leave a
 # half-written executable.
+#
+# The board is named by TAYAMA_HOST, set in the environment or kept in
+# scripts/deploy.env (ignored by git), e.g. TAYAMA_HOST=root@raspberrypi.local.
 set -euo pipefail
 
-HOST="${TAYAMA_HOST:-root@raspberrypi.local}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=/dev/null
+[[ -f "$ROOT/scripts/deploy.env" ]] && . "$ROOT/scripts/deploy.env"
+HOST="${TAYAMA_HOST:?set TAYAMA_HOST, e.g. root@raspberrypi.local, or put it in scripts/deploy.env}"
 REMOTE_DIR="${TAYAMA_REMOTE_DIR:-/opt/tayama}"
 SERVICE="${TAYAMA_SERVICE:-tayama}"
 MODE="${TAYAMA_DEPLOY:-docker}"
 KEY="${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/target/aarch64-unknown-linux-gnu/release/tayama"
 
 case "$MODE" in

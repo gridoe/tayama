@@ -5,13 +5,15 @@
 #   scripts/run-tayama.sh [seconds]
 #
 # Environment:
-#   TAYAMA_HOST       default root@raspberrypi.local
+#   TAYAMA_HOST       the board, e.g. root@raspberrypi.local (or in scripts/deploy.env)
 #   TAYAMA_REMOTE_DIR default /opt/tayama
 #   TAYAMA_ENV_FILE   local file with TAYAMA_TOKEN etc. (default: scripts/tayama.env)
 #   TAYAMA_VOICE_ID / TAYAMA_FILE / TAYAMA_GUILD_ID are read from the env file on the Pi
 set -euo pipefail
 
-HOST="${TAYAMA_HOST:-root@raspberrypi.local}"
+# shellcheck source=/dev/null
+[[ -f "$(dirname "$0")/deploy.env" ]] && . "$(dirname "$0")/deploy.env"
+HOST="${TAYAMA_HOST:?set TAYAMA_HOST, e.g. root@raspberrypi.local, or put it in scripts/deploy.env}"
 REMOTE_DIR="${TAYAMA_REMOTE_DIR:-/opt/tayama}"
 SECONDS_TO_RUN="${1:-600}"
 ENV_FILE="${TAYAMA_ENV_FILE:-$(dirname "$0")/tayama.env}"
