@@ -20,7 +20,7 @@ Live audio is AAC, so unlike a normal track it is decoded and encoded again as O
 |---|---|
 | `src/main.rs` | Gateway events, slash commands, typed requests, pickers |
 | `src/panel.rs` | The panel and the floating player: drawing them, the edit loop, `/setup` and `/teardown`, buttons |
-| `src/icons.rs` | The button icons, uploaded once as the bot's own emojis |
+| `src/icons.rs` | The button icons, drawn by `scripts/icons.sh` and uploaded as the bot's own emojis; a redrawn icon replaces the old one on the next start |
 | `src/queue.rs` | Each server's queue and history, starting the next track, autoplay |
 | `src/actions.rs` | What commands, typed requests and the panel have in common |
 | `src/resolve.rs`, `src/proxy.rs`, `src/live.rs` | Finding the stream, the range proxy, live streams |

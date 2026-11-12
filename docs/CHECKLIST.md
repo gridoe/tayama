@@ -212,8 +212,9 @@ panel):
 
 ## 9. Panel controls and refresh
 
-- [ ] Starts log `panel icons ready` with `found=7 uploaded=0` (the first start
-      on a new application uploads them).
+- [ ] Starts log `panel icons ready` with `found=7 uploaded=0 removed=0` (the
+      first start on a new application, or after `scripts/icons.sh` redraws
+      them, uploads them and removes the old ones).
 - [ ] Every button is grey with a white icon; repeat and autoplay turn blue when
       on. No emoji anywhere on the panel.
 - [ ] Two even rows of three icon buttons: previous, play/pause, next; repeat,
