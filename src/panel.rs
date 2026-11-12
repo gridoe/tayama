@@ -1512,7 +1512,7 @@ mod tests {
             duration: Some(Duration::from_secs(224)),
             requester: Some(RequestedBy {
                 id: UserId::new(1),
-                name: "iv".to_owned(),
+                name: "sam".to_owned(),
             }),
             video_id: video_id.map(str::to_owned),
             wide: None,
@@ -1722,7 +1722,7 @@ mod tests {
             lines[1].ends_with("  3:44"),
             "the full length, not the time left"
         );
-        assert_eq!(lines[2], "-# Requested by iv");
+        assert_eq!(lines[2], "-# Requested by sam");
         assert_eq!(embed["title"], "Hana ni Natte");
         assert!(
             embed["url"].as_str().unwrap_or_default().contains("abc"),
@@ -1753,7 +1753,7 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(!description.contains(FILLED));
-        assert_eq!(description, "Ryokuoushoku Shakai\n1:20\n-# Requested by iv");
+        assert_eq!(description, "Ryokuoushoku Shakai\n1:20\n-# Requested by sam");
     }
 
     #[test]

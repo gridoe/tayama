@@ -2369,10 +2369,10 @@ mod tests {
         use serenity::all::UserId;
 
         let owner = UserId::new(1);
-        assert_eq!(super::not_your_picker(owner, "iv", owner), None);
+        assert_eq!(super::not_your_picker(owner, "sam", owner), None);
         assert_eq!(
-            super::not_your_picker(owner, "iv", UserId::new(2)).as_deref(),
-            Some("This search is iv's. Type `!song name` for your own.")
+            super::not_your_picker(owner, "sam", UserId::new(2)).as_deref(),
+            Some("This search is sam's. Type `!song name` for your own.")
         );
     }
 }
