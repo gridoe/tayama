@@ -127,7 +127,7 @@ The bot joins whoever asks for a song, and leaves after fifteen minutes alone un
 
 A playlist or album link queues its first 50 tracks. A `watch?v=…&list=…` link starts at that video and carries on down the list. Spotify tracks, albums and playlists are read from Spotify's public embed page, with no API key, and each track is matched by search.
 
-Autoplay continues with tracks related to the last one when the queue runs out: up to twenty-five at a time, adjustable with `/autoplay count:`, and it refuses to repeat any of the last fifty tracks it played, adjustable with `/autoplay window:`.
+Autoplay continues with tracks related to the last one when the queue runs out: up to twenty-five at a time, adjustable with `/autoplay count:` up to fifty, and it refuses to repeat any of the last fifty tracks it played, adjustable with `/autoplay window:` up to a hundred.
 
 ### Where the data lives
 

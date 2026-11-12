@@ -2078,7 +2078,7 @@ fn commands() -> Vec<CreateCommand> {
                 CreateCommandOption::new(
                     CommandOptionType::Integer,
                     "window",
-                    "How many recently played tracks to avoid repeating (0-50)",
+                    "How many recently played tracks to avoid repeating (0-100)",
                 )
                 .min_int_value(0)
                 .max_int_value(settings::AUTOPLAY_GUARD_MAX as u64),

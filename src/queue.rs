@@ -575,7 +575,7 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
 
     // Avoid looping the same handful of tracks forever: never repeat anything
     // among the last `guard` played tracks, nor the seed the radio came from.
-    // The second seed is a fallback for a radio that only offers repeats.
+    // The second seed tops up a radio that offers too few new tracks.
     let (seeds, mut seen) = {
         let history = state.history.lock().await;
         let mut seeds: Vec<String> = current
@@ -598,7 +598,13 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
     }
     seen.extend(seeds.iter().cloned());
 
+    // One radio page holds 49 tracks, fewer once the guard has thinned it, so
+    // a large `batch` is topped up from the second seed's radio.
+    let mut picked: Vec<SongHit> = Vec::new();
     for seed in &seeds {
+        if picked.len() >= batch {
+            break;
+        }
         // The whole page, not `batch`: the repeat guard is applied after, and
         // a page cut to `batch` first can come back entirely made of repeats.
         let hits = match crate::search::related(seed, RADIO_PAGE).await {
@@ -608,25 +614,26 @@ async fn refill_from_radio(guild_id: GuildId) -> usize {
                 continue;
             }
         };
-        let fresh = fresh_hits(hits, &seen, batch);
-        if fresh.is_empty() {
-            continue;
-        }
-        let added = fresh.len();
-        let mut queue = state.queue.lock().await;
-        for hit in fresh {
-            queue.push_back(Queued::new(
-                Source::Youtube(hit.video_id),
-                hit.title,
-                (!hit.artist.trim().is_empty()).then_some(hit.artist),
-                parse_clock(&hit.duration),
-                None,
-            ));
-        }
-        return added;
+        let fresh = fresh_hits(hits, &seen, batch - picked.len());
+        seen.extend(fresh.iter().map(|hit| hit.video_id.clone()));
+        picked.extend(fresh);
     }
-    info!(%guild_id, "autoplay found nothing new");
-    0
+    if picked.is_empty() {
+        info!(%guild_id, "autoplay found nothing new");
+        return 0;
+    }
+    let added = picked.len();
+    let mut queue = state.queue.lock().await;
+    for hit in picked {
+        queue.push_back(Queued::new(
+            Source::Youtube(hit.video_id),
+            hit.title,
+            (!hit.artist.trim().is_empty()).then_some(hit.artist),
+            parse_clock(&hit.duration),
+            None,
+        ));
+    }
+    added
 }
 
 /// The radio's tracks in its own order, minus anything in `seen` (and any

@@ -19,7 +19,7 @@ pub const AUTOPLAY_BATCH_MAX: usize = 50;
 /// How many recently played tracks autoplay avoids repeating by default.
 pub const AUTOPLAY_GUARD_DEFAULT: usize = 50;
 /// Most played tracks the repeat guard can remember; also the history's size.
-pub const AUTOPLAY_GUARD_MAX: usize = 50;
+pub const AUTOPLAY_GUARD_MAX: usize = 100;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
