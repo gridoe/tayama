@@ -2,6 +2,7 @@ name: Release
 
 # Pushing a version tag, such as 26.11.1, builds the Linux binaries, publishes
 # the Docker image to ghcr.io and makes a GitHub release with the binaries.
+# One job does it all, so nothing is stored as an artifact in between.
 on:
   push:
     tags:
@@ -16,17 +17,8 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  binaries:
+  release:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            arch: amd64
-            name: x86_64-linux
-          - target: aarch64-unknown-linux-gnu
-            arch: arm64
-            name: aarch64-linux
     steps:
       - uses: actions/checkout@v5
       - name: The tag matches Cargo.toml
@@ -40,49 +32,33 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cross
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      # x86_64 builds in Debian 12, like ../../Dockerfile: cross's x86_64 image
+
+      # x86_64 builds in Debian 12, like the Dockerfile: cross's x86_64 image
       # has a compiler too old for libopus's AVX2 code. aarch64 uses cross, as
       # scripts/cross-build.sh does. Both binaries run on Debian 12 and newer.
-      - name: Build
+      - name: Build for x86_64
         run: |
-          if [ "${{ matrix.arch }}" = amd64 ]; then
-            docker run --rm -v "$PWD":/src -w /src rust:1-bookworm sh -c '
-              apt-get update -qq && apt-get install -y -qq cmake >/dev/null &&
-              cargo build --release --target ${{ matrix.target }}'
-          else
-            cross build --release --target ${{ matrix.target }}
-          fi
+          docker run --rm -v "$PWD":/src -w /src rust:1-bookworm sh -c '
+            apt-get update -qq && apt-get install -y -qq cmake >/dev/null &&
+            cargo build --release --target x86_64-unknown-linux-gnu'
+          # The container ran as root; give target/ back for the next build.
+          sudo chown -R "$(id -u):$(id -g)" target
+      - name: Build for aarch64
+        run: cross build --release --target aarch64-unknown-linux-gnu
+
       - name: Package
         run: |
-          dir=tayama-$GITHUB_REF_NAME-${{ matrix.name }}
-          mkdir "$dir"
-          cp target/${{ matrix.target }}/release/tayama README.md LICENSE .env.example "$dir/"
-          tar -czf "$dir.tar.gz" "$dir"
-          cp target/${{ matrix.target }}/release/tayama tayama-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.arch }}
-          path: |
-            tayama-*.tar.gz
-            tayama-${{ matrix.arch }}
-
-  publish:
-    needs: binaries
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Lay out the image context
-        run: |
-          mkdir context
+          mkdir dist context
+          for pair in x86_64-unknown-linux-gnu:amd64:x86_64-linux aarch64-unknown-linux-gnu:arm64:aarch64-linux; do
+            IFS=: read -r target arch name <<< "$pair"
+            dir=tayama-$GITHUB_REF_NAME-$name
+            mkdir "$dir"
+            cp "target/$target/release/tayama" README.md LICENSE .env.example "$dir/"
+            tar -czf "dist/$dir.tar.gz" "$dir"
+            install -m 755 "target/$target/release/tayama" "context/tayama-$arch"
+          done
           cp scripts/Dockerfile.prebuilt context/Dockerfile
-          install -m 755 dist/tayama-amd64 dist/tayama-arm64 context/
+
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -102,6 +78,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
+
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/tayama-*.tar.gz
