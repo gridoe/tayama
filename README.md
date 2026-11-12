@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="Licence: GPL-3.0-or-later"></a>
+  <a href="https://github.com/gridoe/tayama/actions/workflows/ci.yml"><img src="https://github.com/gridoe/tayama/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/runs%20on-Linux%20aarch64%20%7C%20x86__64-lightgrey" alt="Runs on: Linux aarch64 and x86_64">
 </p>
 
