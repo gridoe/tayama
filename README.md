@@ -88,7 +88,7 @@ In the panel channel, just type:
 | A song name or a link | Queues it |
 | `!song name` | Shows the top ten results to pick from |
 | `skip`, `stop`, `pause`, `resume`, `loop`, `shuffle` | Controls playback |
-| `remove 3`, `move 1 3`, `skipto 4` | Changes the queue, using the numbers shown on the panel |
+| `remove 3`, `remove 1-5`, `move 1 3`, `skipto 4` | Changes the queue, using the numbers shown on the panel |
 | `seek 1:30` | Jumps to a time in the track |
 | An audio file | Plays it |
 
@@ -113,6 +113,7 @@ These are the main ones. `/commands` sends you the full list in a direct message
 | `/remove`, `/move`, `/skipto`, `/clear`, `/shuffle` | Change the queue |
 | `/seek` | Jump to `1:30`, `90`, or `+15` and `-15` seconds |
 | `/loop`, `/volume`, `/autoplay` | Repeat the track, set the volume (0 to 200%), carry on with related tracks |
+| `/fade` | Fade each track in and out, over 1 to 10 seconds (off by default) |
 | `/playlist` | Save, play and manage playlists for the server, up to 200 tracks each |
 | `/join`, `/leave`, `/stay` | Voice. `/stay` keeps the bot in its channel when everyone leaves |
 | `/djrole`, `/djmode` | Limit playback controls to a role. Anyone can still request songs |

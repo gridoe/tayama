@@ -10,7 +10,7 @@ use std::time::Duration;
 use dashmap::DashMap;
 use serenity::all::{GuildId, UserId};
 use songbird::input::{File as FileInput, HttpRequest, Input};
-use songbird::tracks::{LoopState, PlayMode, TrackHandle};
+use songbird::tracks::{LoopState, PlayMode, Track, TrackHandle};
 use songbird::{Event, EventContext, EventHandler, Songbird, TrackEvent};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
@@ -375,14 +375,19 @@ fn position_error(len: usize) -> String {
     }
 }
 
-/// Drop the entry at `index` (0-based) without touching playback.
-pub async fn remove_at(guild_id: GuildId, index: usize) -> Result<Queued, String> {
+/// Drop the entries `first..=last` (0-based) without touching playback. The
+/// whole range must exist, so a typo never removes half of what was meant.
+pub async fn remove_range(
+    guild_id: GuildId,
+    first: usize,
+    last: usize,
+) -> Result<Vec<Queued>, String> {
     let state = state_for(guild_id);
     let mut queue = state.queue.lock().await;
-    match queue.remove(index) {
-        Some(track) => Ok(track),
-        None => Err(position_error(queue.len())),
+    if first > last || last >= queue.len() {
+        return Err(position_error(queue.len()));
     }
+    Ok(queue.drain(first..=last).collect())
 }
 
 /// Move the entry at `from` to `to` (both 0-based, `to` is its final position).
@@ -515,6 +520,86 @@ pub async fn all(guild_id: GuildId) -> Vec<Queued> {
         .iter()
         .cloned()
         .collect()
+}
+
+/// How often a fade moves the volume: once per 20 ms mixer frame.
+const FADE_STEP: Duration = Duration::from_millis(20);
+/// How often a fade checks a track that is paused, or not near either end.
+const FADE_IDLE: Duration = Duration::from_millis(500);
+
+/// The share of the guild's volume a track gets at `position`: rising over
+/// the first `fade` while `fading_in`, falling over the last `fade` before
+/// `length` when there is one, and 1 in between. Both are linear, which over a
+/// few seconds sounds even enough without a curve.
+fn fade_gain(position: Duration, length: Option<Duration>, fade: Duration, fading_in: bool) -> f32 {
+    let fade_secs = fade.as_secs_f32();
+    if fade_secs <= 0.0 {
+        return 1.0;
+    }
+    let rising = if fading_in {
+        position.as_secs_f32() / fade_secs
+    } else {
+        1.0
+    };
+    let falling = length.map_or(1.0, |length| {
+        length.saturating_sub(position).as_secs_f32() / fade_secs
+    });
+    rising.min(falling).clamp(0.0, 1.0)
+}
+
+/// Follow one track's position and ramp its volume in at the start and out
+/// before the end. Position, not the clock, drives it, so a pause holds the
+/// fade and a seek lands at the right loudness. The guild's volume is read on
+/// every step, so `/volume` during a fade is kept. Outside a fade the volume
+/// is exactly the guild's, which lets songbird pass Opus through untouched.
+fn spawn_fade(guild_id: GuildId, handle: TrackHandle, fade: Duration, length: Option<Duration>) {
+    tokio::spawn(async move {
+        let state = state_for(guild_id);
+        // The fade-in happens once: a seek back to the start, or a repeat,
+        // does not drop the volume again.
+        let mut fading_in = true;
+        let mut applied = f32::NAN;
+        loop {
+            // An error means the track is gone: skipped, stopped or ended.
+            let Ok(info) = handle.get_info().await else {
+                return;
+            };
+            if info.playing.is_done() {
+                return;
+            }
+            if info.position >= fade {
+                fading_in = false;
+            }
+            // A repeating track fading out would only come back at full volume.
+            let looping = info.loops != LoopState::default();
+            let out = length.filter(|_| !looping);
+            let gain = fade_gain(info.position, out, fade, fading_in);
+            let volume = *state.volume.lock().await * gain;
+            if volume != applied {
+                if handle.set_volume(volume).is_err() {
+                    return;
+                }
+                applied = volume;
+            }
+
+            let wait = if info.playing != PlayMode::Play {
+                FADE_IDLE
+            } else if gain < 1.0 || fading_in {
+                FADE_STEP
+            } else {
+                match length {
+                    // Wake just as the fade-out begins.
+                    Some(length) => length
+                        .saturating_sub(fade)
+                        .saturating_sub(info.position)
+                        .clamp(FADE_STEP, FADE_IDLE),
+                    // Faded in, nothing to fade out: done.
+                    None => return,
+                }
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
 }
 
 /// Volume survives track changes: it is stored on the guild, then applied to
@@ -967,9 +1052,13 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     return;
                 }
                 let volume = *state.volume.lock().await;
+                let fade = settings::fade(guild_id).await;
+                // A fading track starts silent, set on the track itself so not
+                // one frame plays at full volume before the fade takes over.
+                let start = if fade.is_zero() { volume } else { 0.0 };
                 let handle = {
                     let mut call = call_lock.lock().await;
-                    call.play_input(prepared.input)
+                    call.play(Track::new(prepared.input).volume(start))
                 };
                 if *state.play_token.lock().await != token {
                     let _ = handle.stop();
@@ -980,7 +1069,13 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                     info!(%guild_id, "stop overtook a started track; stopping it");
                     return;
                 }
-                let _ = handle.set_volume(volume);
+                if fade.is_zero() {
+                    let _ = handle.set_volume(volume);
+                } else {
+                    // Live streams have no end to fade out before.
+                    let length = prepared.duration.filter(|_| !prepared.live);
+                    spawn_fade(guild_id, handle.clone(), fade, length);
+                }
 
                 // Advance when this track ends. The handler spawns instead of
                 // locking here so we never hold the mixer's lock while starting
@@ -1069,7 +1164,7 @@ mod tests {
 
     use super::{
         Queued, Source, enqueue, enqueue_front, forget, format_clock, move_to, parse_clock,
-        playlist_id, remove_at, skip_to, state_for, youtube_id,
+        playlist_id, remove_range, skip_to, state_for, youtube_id,
     };
 
     fn queued(title: &str) -> Queued {
@@ -1250,12 +1345,50 @@ mod tests {
     async fn remove_keeps_the_rest_in_order() {
         let guild = GuildId::new(9102);
         enqueue_front(guild, vec![queued("a"), queued("b"), queued("c")]).await;
-        let removed = remove_at(guild, 1).await.unwrap();
-        assert_eq!(removed.title, "b");
+        let removed = remove_range(guild, 1, 1).await.unwrap();
+        assert_eq!(removed[0].title, "b");
         assert_eq!(titles(guild).await, ["a", "c"]);
-        assert!(remove_at(guild, 5).await.is_err());
+        assert!(remove_range(guild, 5, 5).await.is_err());
         forget(guild);
-        assert!(remove_at(guild, 0).await.is_err());
+        assert!(remove_range(guild, 0, 0).await.is_err());
+    }
+
+    #[test]
+    fn fade_rises_holds_and_falls() {
+        use super::fade_gain;
+        let secs = Duration::from_secs;
+        let ms = Duration::from_millis;
+        let (fade, length) = (secs(2), Some(secs(10)));
+
+        assert_eq!(fade_gain(secs(0), length, fade, true), 0.0);
+        assert_eq!(fade_gain(secs(1), length, fade, true), 0.5);
+        assert_eq!(fade_gain(secs(5), length, fade, true), 1.0);
+        assert_eq!(fade_gain(secs(9), length, fade, false), 0.5);
+        assert_eq!(fade_gain(secs(10), length, fade, false), 0.0);
+        // Once faded in, a seek back to the start stays at full volume.
+        assert_eq!(fade_gain(ms(500), length, fade, false), 1.0);
+        // No length (a live stream, or a repeating track): no fade-out.
+        assert_eq!(fade_gain(secs(9), None, fade, false), 1.0);
+        // A track shorter than both fades never reaches full volume.
+        let short = fade_gain(secs(1), Some(secs(3)), fade, true);
+        assert_eq!(short, 0.5);
+        // Fades off: always full.
+        assert_eq!(fade_gain(secs(0), length, Duration::ZERO, true), 1.0);
+    }
+
+    #[tokio::test]
+    async fn remove_range_drops_the_whole_span_or_nothing() {
+        let guild = GuildId::new(9110);
+        let tracks = ["a", "b", "c", "d", "e", "f"].map(queued).to_vec();
+        enqueue_front(guild, tracks).await;
+        let removed = remove_range(guild, 1, 3).await.unwrap();
+        let removed: Vec<_> = removed.iter().map(|track| track.title.as_str()).collect();
+        assert_eq!(removed, ["b", "c", "d"]);
+        assert_eq!(titles(guild).await, ["a", "e", "f"]);
+        // Past the end: nothing is removed.
+        assert!(remove_range(guild, 1, 5).await.is_err());
+        assert_eq!(titles(guild).await, ["a", "e", "f"]);
+        forget(guild);
     }
 
     #[tokio::test]
@@ -1312,7 +1445,7 @@ mod tests {
         let gone = tracks[0].id;
         enqueue_front(guild, tracks).await;
         // The menu was drawn when "c" was third; a removal shifts it to second.
-        remove_at(guild, 0).await.unwrap();
+        remove_range(guild, 0, 0).await.unwrap();
         assert_eq!(titles(guild).await, ["b", "c"]);
         let message = super::jump(guild, stale, false).await.unwrap();
         assert_eq!(message, "Jumped to · c");

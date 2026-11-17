@@ -337,7 +337,7 @@ impl EventHandler for Handler {
             Some(Control::Shuffle) => actions::shuffle(guild_id).await,
             Some(Control::JumpSongs) => change_jump_mode(guild_id, None).await,
             Some(Control::Seek(spec)) => actions::seek(guild_id, &spec).await,
-            Some(Control::Remove(position)) => actions::remove(guild_id, position).await,
+            Some(Control::Remove(first, last)) => actions::remove(guild_id, first, last).await,
             Some(Control::Move(from, to)) => actions::move_track(guild_id, from, to).await,
             Some(Control::SkipTo(position)) => match songbird::get(&ctx).await {
                 Some(manager) => actions::skip_to(&manager, guild_id, position).await,
@@ -414,7 +414,8 @@ enum Control {
     Shuffle,
     JumpSongs,
     Seek(String),
-    Remove(usize),
+    /// An inclusive range of positions; `remove 3` is `Remove(3, 3)`.
+    Remove(usize, usize),
     Move(usize, usize),
     SkipTo(usize),
 }
@@ -435,7 +436,9 @@ fn control_for(text: &str) -> Option<Control> {
 
     // Positional forms first, so `remove 3` never becomes a search.
     match head.as_str() {
-        "remove" | "rm" => return position(words.next()).map(Control::Remove),
+        "remove" | "rm" => {
+            return span(words.next()?).map(|(first, last)| Control::Remove(first, last));
+        }
         "move" | "mv" => {
             let from = position(words.next())?;
             let to = position(words.next())?;
@@ -536,6 +539,7 @@ fn is_control_command(name: &str) -> bool {
             | "shuffle"
             | "volume"
             | "jumpsongs"
+            | "fade"
             | "autoplay"
             | "stay"
     )
@@ -543,6 +547,17 @@ fn is_control_command(name: &str) -> bool {
 
 fn position(word: Option<&str>) -> Option<usize> {
     word?.parse::<usize>().ok().filter(|position| *position > 0)
+}
+
+/// `3` or `1-5` (either order) as an inclusive, 1-based range of positions.
+fn span(word: &str) -> Option<(usize, usize)> {
+    match word.split_once('-') {
+        Some((a, b)) => {
+            let (a, b) = (position(Some(a))?, position(Some(b))?);
+            Some((a.min(b), a.max(b)))
+        }
+        None => position(Some(word)).map(|single| (single, single)),
+    }
 }
 
 fn cooldown_ok(user: UserId) -> bool {
@@ -747,8 +762,12 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             }
         }
         "remove" => match integer_named(&command, "position") {
-            Some(position) => actions::remove(guild_id, position.max(1) as usize).await,
-            None => Err("Usage: /remove <position>".to_owned()),
+            Some(position) => {
+                let first = position.max(1) as usize;
+                let last = integer_named(&command, "to").map_or(first, |to| to.max(1) as usize);
+                actions::remove(guild_id, first.min(last), first.max(last)).await
+            }
+            None => Err("Usage: /remove <position> [to]".to_owned()),
         },
         "move" => match (
             integer_named(&command, "from"),
@@ -785,6 +804,19 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
         "loop" => actions::toggle_loop(guild_id).await,
         "shuffle" => actions::shuffle(guild_id).await,
         "jumpsongs" => change_jump_mode(guild_id, boolean_named(&command, "enabled")).await,
+        "fade" => match integer_named(&command, "seconds") {
+            Some(seconds) => {
+                let seconds = seconds.clamp(0, settings::FADE_MAX as i64) as u64;
+                settings::set_fade(guild_id, seconds)
+                    .await
+                    .map_err(setting_error)
+                    .map(|()| match seconds {
+                        0 => "Fades off".to_owned(),
+                        seconds => format!("Tracks fade in and out over {seconds}s"),
+                    })
+            }
+            None => Err("Usage: /fade <seconds>".to_owned()),
+        },
         "autoplay" => {
             change_autoplay(
                 guild_id,
@@ -2039,6 +2071,18 @@ fn commands() -> Vec<CreateCommand> {
                 "enabled",
                 "Omit to flip the current setting",
             )),
+        CreateCommand::new("fade")
+            .description("Fade each track in at its start and out before its end")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "seconds",
+                    "How long each fade lasts (0 turns fades off, at most 10)",
+                )
+                .required(true)
+                .min_int_value(0)
+                .max_int_value(settings::FADE_MAX),
+            ),
         CreateCommand::new("autoplay")
             .description("Carry on with related tracks when the queue runs out")
             .add_option(CreateCommandOption::new(
@@ -2067,7 +2111,7 @@ fn commands() -> Vec<CreateCommand> {
         CreateCommand::new("back").description("Play the previous track"),
         CreateCommand::new("clear").description("Clear the queue without stopping playback"),
         CreateCommand::new("remove")
-            .description("Remove one track from the queue")
+            .description("Remove one track, or a range of tracks, from the queue")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::Integer,
@@ -2075,6 +2119,14 @@ fn commands() -> Vec<CreateCommand> {
                     "Queue position, as shown by /queue (1 = next)",
                 )
                 .required(true)
+                .min_int_value(1),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "to",
+                    "Last position to remove, for a range (e.g. 1 to 5)",
+                )
                 .min_int_value(1),
             ),
         CreateCommand::new("move")
@@ -2271,8 +2323,16 @@ mod tests {
     fn positional_words_become_queue_edits() {
         use super::Control;
 
-        assert_eq!(super::control_for("remove 3"), Some(Control::Remove(3)));
-        assert_eq!(super::control_for("RM 1"), Some(Control::Remove(1)));
+        assert_eq!(super::control_for("remove 3"), Some(Control::Remove(3, 3)));
+        assert_eq!(super::control_for("RM 1"), Some(Control::Remove(1, 1)));
+        assert_eq!(
+            super::control_for("remove 1-5"),
+            Some(Control::Remove(1, 5))
+        );
+        assert_eq!(super::control_for("rm 5-2"), Some(Control::Remove(2, 5)));
+        assert_eq!(super::control_for("remove 0-3"), None);
+        assert_eq!(super::control_for("remove 1-"), None);
+        assert_eq!(super::control_for("remove 1-x"), None);
         assert_eq!(super::control_for("move 1 3"), Some(Control::Move(1, 3)));
         assert_eq!(super::control_for("mv 2 4"), Some(Control::Move(2, 4)));
         assert_eq!(super::control_for("skipto 4"), Some(Control::SkipTo(4)));

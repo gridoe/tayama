@@ -38,12 +38,13 @@ A playlist or album link queues its first 50 tracks. A link to a video inside a 
 |---|---|
 | `/queue` | Shows what is playing and the next ten tracks. |
 | `/nowplaying` | Shows the current track, its position and the volume. |
-| `/remove position:` | Takes one track out of the queue. **DJ** |
+| `/remove position: [to:]` | Takes one track out of the queue, or every track from `position` to `to`. **DJ** |
 | `/move from: to:` | Moves a track to a new position. **DJ** |
 | `/skipto position:` | Plays that track now. The tracks it skips over stay queued behind it. **DJ** |
 | `/clear` | Empties the queue but lets the current track finish. **DJ** |
 | `/shuffle` | Shuffles the queue. **DJ** |
 | `/jumpsongs [enabled:]` | Whether a jump from the panel's menu drops the tracks in between (on by default) or keeps them, like `/skipto`. Leave the option out to flip it. **DJ** |
+| `/fade seconds:` | Fades each track in over its first `seconds` and out over its last ones (0 to 10; 0, the default, turns fades off). Saved per server. Live streams only fade in, and a repeating track only fades in the first time. **DJ** |
 | `/autoplay [enabled:] [count:] [window:]` | When the queue runs out, carry on with related tracks, like the panel's Autoplay button. Saved per server. `count:` is how many tracks each refill queues, at most (1 to 50, 25 by default), and `window:` how many recently played ones it refuses to repeat (0 to 100, 50 by default; 0 allows repeats). With none of them, the command flips autoplay as before. **DJ** |
 
 ### Saved playlists
@@ -118,6 +119,7 @@ A control is the whole message: `stop` stops, but `stop this train` is searched 
 | `np` | `nowplaying` | Shows the current track. |
 | `queue` | `q` | Shows how many tracks are queued. |
 | `remove 3` | `rm 3` | Takes the third track out of the queue. **DJ** |
+| `remove 1-5` | `rm 1-5` | Takes tracks one to five out of the queue. **DJ** |
 | `move 1 3` | `mv 1 3` | Moves the first track to third. **DJ** |
 | `skipto 4` | `sk 4` | Plays the fourth track now and keeps the ones before it. **DJ** |
 | `seek 1:30` | `seek +15`, `seek -15` | Jumps within the track. **DJ** |

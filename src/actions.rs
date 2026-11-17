@@ -490,10 +490,15 @@ pub async fn skip_to(
     Ok(format!("Skipping to · {}", track.title))
 }
 
-/// Drop one queued track without touching playback.
-pub async fn remove(guild_id: GuildId, position: usize) -> Result<String, String> {
-    let track = queue::remove_at(guild_id, position.saturating_sub(1)).await?;
-    Ok(format!("Removed · {}", track.title))
+/// Drop one queued track, or an inclusive range of them (1-based), without
+/// touching playback.
+pub async fn remove(guild_id: GuildId, first: usize, last: usize) -> Result<String, String> {
+    let mut removed =
+        queue::remove_range(guild_id, first.saturating_sub(1), last.saturating_sub(1)).await?;
+    match removed.len() {
+        1 => Ok(format!("Removed · {}", removed.remove(0).title)),
+        count => Ok(format!("Removed {count} tracks ({first}-{last})")),
+    }
 }
 
 /// Reorder the queue; `to` is the track's final position (1-based).

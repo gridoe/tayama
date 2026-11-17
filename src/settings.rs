@@ -20,6 +20,8 @@ pub const AUTOPLAY_BATCH_MAX: usize = 50;
 pub const AUTOPLAY_GUARD_DEFAULT: usize = 50;
 /// Most played tracks the repeat guard can remember; also the history's size.
 pub const AUTOPLAY_GUARD_MAX: usize = 100;
+/// Longest fade in or out, in seconds.
+pub const FADE_MAX: u64 = 10;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
@@ -65,6 +67,10 @@ pub struct GuildSettings {
         skip_serializing_if = "is_default_autoplay_guard"
     )]
     pub autoplay_guard: usize,
+    /// Seconds each track fades in at its start and out before its end; 0,
+    /// the default, plays tracks at full volume from the first frame.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_seconds: u64,
     /// The floating player posted outside the panel channel, so a restart can
     /// remove it: the queue it showed does not survive one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +97,7 @@ impl Default for GuildSettings {
             autoplay: false,
             autoplay_batch: AUTOPLAY_BATCH_DEFAULT,
             autoplay_guard: AUTOPLAY_GUARD_DEFAULT,
+            fade_seconds: 0,
             floating_channel: None,
             floating_message: None,
             note_channel: None,
@@ -109,6 +116,10 @@ fn is_true(value: &bool) -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 fn default_autoplay_batch() -> usize {
@@ -370,6 +381,30 @@ pub async fn set_autoplay_guard(guild_id: GuildId, window: usize) -> Result<()> 
         .entry(guild_id.get().to_string())
         .or_default();
     entry.autoplay_guard = window.min(AUTOPLAY_GUARD_MAX);
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
+/// How long each track fades in and out (off unless changed).
+pub async fn fade(guild_id: GuildId) -> std::time::Duration {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    let seconds = settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .map_or(0, |guild| guild.fade_seconds.min(FADE_MAX));
+    std::time::Duration::from_secs(seconds)
+}
+
+pub async fn set_fade(guild_id: GuildId, seconds: u64) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.fade_seconds = seconds.min(FADE_MAX);
     save(&settings)?;
     *state = Some(settings);
     Ok(())
@@ -659,6 +694,33 @@ mod tests {
         super::forget_cache().await;
         assert_eq!(super::autoplay_batch(guild).await, 1);
         assert_eq!(super::autoplay_guard(guild).await, 0);
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fade_defaults_off_clamps_and_survives_a_restart() {
+        use serenity::all::GuildId;
+        use std::time::Duration;
+
+        let _guard = TEST_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("tayama-settings-fade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("settings.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(4646);
+        assert_eq!(super::fade(guild).await, Duration::ZERO);
+        super::set_fade(guild, 3).await.expect("fade");
+        super::forget_cache().await;
+        assert_eq!(super::fade(guild).await, Duration::from_secs(3));
+        super::set_fade(guild, 99).await.expect("fade");
+        assert_eq!(
+            super::fade(guild).await,
+            Duration::from_secs(super::FADE_MAX)
+        );
 
         super::set_test_path(None);
         super::forget_cache().await;

@@ -1254,10 +1254,13 @@ fn components(view: &View) -> Vec<CreateActionRow> {
             ButtonStyle::Secondary
         }
     };
-    let (toggle_icon, toggle_label) = if view.paused || idle {
-        ("play", "Play")
-    } else {
+    // Blurple while something plays, like the modes that are on; grey when
+    // paused or idle.
+    let playing = !view.paused && !idle;
+    let (toggle_icon, toggle_label) = if playing {
         ("pause", "Pause")
+    } else {
+        ("play", "Play")
     };
 
     // Two rows of three icon-only buttons: Discord sizes a button to its
@@ -1276,7 +1279,7 @@ fn components(view: &View) -> Vec<CreateActionRow> {
                 "panel:toggle",
                 toggle_icon,
                 toggle_label,
-                ButtonStyle::Secondary,
+                mode(playing),
                 idle,
             ),
             control("panel:next", "next", "Next", ButtonStyle::Secondary, idle),
@@ -1676,6 +1679,11 @@ mod tests {
         );
         // Two button rows; no jump menu with an empty queue.
         assert_eq!(rows_json(&playing).as_array().map(Vec::len), Some(2));
+        // Play/pause is blurple (Primary) while playing, its neighbours grey.
+        let transport = &rows_json(&playing)[0]["components"];
+        assert_eq!(transport[1]["style"], serde_json::json!(1));
+        assert_eq!(transport[0]["style"], serde_json::json!(2));
+        assert_eq!(transport[2]["style"], serde_json::json!(2));
 
         let paused = sample(Some(current(None)), true);
         assert_eq!(embed_json(&paused)["color"], serde_json::json!(ACCENT_IDLE));
