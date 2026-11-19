@@ -2,6 +2,8 @@
 # Build for the Pi and restart the bot there, in Docker or as a systemd service.
 #
 #   scripts/deploy.sh
+#   TAYAMA_BINARY=path/to/tayama scripts/deploy.sh   # deploy a binary built
+#                                                    # elsewhere, e.g. a release
 #
 # Docker (the default): the binary is cross-built here and wrapped on the Pi in
 # a small image from scripts/Dockerfile.prebuilt, since compiling on the Pi
@@ -24,16 +26,20 @@ REMOTE_DIR="${TAYAMA_REMOTE_DIR:-/opt/tayama}"
 SERVICE="${TAYAMA_SERVICE:-tayama}"
 MODE="${TAYAMA_DEPLOY:-docker}"
 KEY="${TAYAMA_SSH_KEY:-$HOME/.ssh/pi_key}"
-BIN="$ROOT/target/aarch64-unknown-linux-gnu/release/tayama"
+BIN="${TAYAMA_BINARY:-$ROOT/target/aarch64-unknown-linux-gnu/release/tayama}"
 
 case "$MODE" in
     docker | service) ;;
     *) echo "error: TAYAMA_DEPLOY must be docker or service" >&2; exit 1 ;;
 esac
 
-echo "==> building for aarch64"
-PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH" \
-    "$ROOT/scripts/cross-build.sh"
+if [[ -n "${TAYAMA_BINARY:-}" ]]; then
+    echo "==> using $BIN"
+else
+    echo "==> building for aarch64"
+    PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH" \
+        "$ROOT/scripts/cross-build.sh"
+fi
 
 [[ -f "$BIN" ]] || { echo "error: missing $BIN" >&2; exit 1; }
 
