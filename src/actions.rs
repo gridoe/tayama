@@ -2,11 +2,13 @@
 //! drive the exact same code paths.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use dashmap::DashMap;
 use serenity::all::{ChannelId, Context, GuildId, UserId};
 use songbird::Songbird;
+use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::playlists::SavedTrack;
@@ -26,7 +28,23 @@ pub fn search_down(err: impl std::fmt::Display) -> String {
     "Search isn't responding. Try again in a moment.".to_owned()
 }
 
+/// Join the requester's voice channel, from scratch when the call songbird
+/// still holds is not one the bot is connected through.
 pub async fn join_voice(
+    ctx: &Context,
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    user_id: UserId,
+) -> Result<ChannelId, String> {
+    let lock = joining_lock(guild_id);
+    let _joining = lock.lock().await;
+    drop_stale_call(ctx, songbird, guild_id).await;
+    join_locked(ctx, songbird, guild_id, user_id).await
+}
+
+/// The join itself. The caller holds the server's join lock, so no other join
+/// can be under way when a failure is cleaned up.
+async fn join_locked(
     ctx: &Context,
     songbird: &Arc<Songbird>,
     guild_id: GuildId,
@@ -45,10 +63,15 @@ pub async fn join_voice(
             .and_then(|state| state.channel_id)
             .ok_or_else(|| "Join a voice channel first.".to_owned())?
     };
-    songbird
-        .join(guild_id, channel_id)
-        .await
-        .map_err(|err| failure(&format!("join <#{channel_id}>"), err))?;
+    if let Err(err) = songbird.join(guild_id, channel_id).await {
+        // Songbird keeps a call after a failed join, and it goes on reporting
+        // a channel, so it has to go: a later request would take it for a live
+        // connection and play into nothing.
+        if let Err(err) = songbird.remove(guild_id).await {
+            warn!(%guild_id, %err, "could not drop the call a failed join left");
+        }
+        return Err(failure(&format!("join <#{channel_id}>"), err));
+    }
     Ok(channel_id)
 }
 
@@ -436,18 +459,75 @@ pub async fn request_hit(
     Ok(format!("Added to queue · {title}"))
 }
 
-/// Join the configured voice channel, or the requester's, when not connected.
+/// One join at a time per server, so a second request never takes a join that
+/// is still being set up for a dead one.
+static JOINING: LazyLock<DashMap<GuildId, Arc<Mutex<()>>>> = LazyLock::new(DashMap::new);
+
+fn joining_lock(guild_id: GuildId) -> Arc<Mutex<()>> {
+    let entry = JOINING
+        .entry(guild_id)
+        .or_insert_with(|| Arc::new(Mutex::new(())));
+    Arc::clone(entry.value())
+}
+
+/// The bot's own voice channel as Discord last reported it: `None` when the
+/// server is not in the cache, so nothing is known either way.
+fn bot_voice_channel(ctx: &Context, guild_id: GuildId) -> Option<Option<ChannelId>> {
+    let bot_id = ctx.cache.current_user().id;
+    let guild = ctx.cache.guild(guild_id)?;
+    Some(
+        guild
+            .voice_states
+            .get(&bot_id)
+            .and_then(|state| state.channel_id),
+    )
+}
+
+/// Whether a call songbird still holds is one the bot can play through.
+///
+/// Songbird keeps a call after a failed join or a lost driver, and
+/// `current_channel` keeps answering, so a call alone proves nothing:
+/// Discord's own voice state has to agree. A server that is not cached is
+/// taken on trust.
+fn call_is_stale(call_has_channel: bool, bot_channel: Option<Option<ChannelId>>) -> bool {
+    !call_has_channel || matches!(bot_channel, Some(None))
+}
+
+/// Drop a call the bot is no longer connected through, with everything that
+/// was playing into it. Returns whether there was one.
+async fn drop_stale_call(ctx: &Context, songbird: &Arc<Songbird>, guild_id: GuildId) -> bool {
+    let Some(call) = songbird.get(guild_id) else {
+        return false;
+    };
+    let call_has_channel = { call.lock().await.current_channel().is_some() };
+    if !call_is_stale(call_has_channel, bot_voice_channel(ctx, guild_id)) {
+        return false;
+    }
+    warn!(%guild_id, "dropping a voice call the bot is no longer connected through");
+    if let Err(err) = leave(songbird, guild_id).await {
+        warn!(%guild_id, %err, "could not drop the stale voice call");
+    }
+    true
+}
+
+/// Join the requester's channel when the bot is not really connected.
+///
+/// "Songbird has a call" is not "the bot is in voice": songbird keeps a call
+/// after a failed join or a lost driver, so one failure used to leave every
+/// later request playing into a dead call until the process restarted.
 async fn ensure_connected(
     ctx: &Context,
     songbird: &Arc<Songbird>,
     guild_id: GuildId,
     user_id: UserId,
 ) -> Result<(), String> {
-    if songbird.get(guild_id).is_some() {
+    let lock = joining_lock(guild_id);
+    let _joining = lock.lock().await;
+    if songbird.get(guild_id).is_some() && !drop_stale_call(ctx, songbird, guild_id).await {
         return Ok(());
     }
     // Join the requester's channel: there is no configured default channel.
-    join_voice(ctx, songbird, guild_id, user_id).await?;
+    join_locked(ctx, songbird, guild_id, user_id).await?;
     Ok(())
 }
 
@@ -667,8 +747,26 @@ pub async fn clear(guild_id: GuildId) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::seek_target;
+    use super::{call_is_stale, seek_target};
     use std::time::Duration;
+
+    #[test]
+    fn a_call_discord_does_not_know_about_is_stale() {
+        use serenity::all::ChannelId;
+
+        let channel = ChannelId::new(7);
+        // A call with a channel that Discord confirms: the bot is in voice.
+        assert!(!call_is_stale(true, Some(Some(channel))));
+        // Songbird keeps the call, and its channel, after a failed join, while
+        // Discord has no voice state for the bot: that is the dead call.
+        assert!(call_is_stale(true, Some(None)));
+        // No channel on the call's side is dead whatever Discord says.
+        assert!(call_is_stale(false, Some(Some(channel))));
+        assert!(call_is_stale(false, Some(None)));
+        // A server that is not cached proves nothing against the call.
+        assert!(!call_is_stale(true, None));
+        assert!(call_is_stale(false, None));
+    }
 
     #[test]
     fn seek_specs() {

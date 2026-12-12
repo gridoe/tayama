@@ -283,6 +283,9 @@ panel):
 - [ ] Restart the bot with stay on: it rejoins the saved channel.
 - [ ] `/stay false` and `/leave` turn stay off.
 - [ ] A new request joins the requester's voice channel.
+- [ ] Disconnect the bot from the voice channel by hand, then request a song:
+      it joins again, and the log says `dropping a voice call the bot is no
+      longer connected through`.
 
 ## 13. Floating player
 

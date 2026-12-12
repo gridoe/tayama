@@ -14,6 +14,10 @@ The usual client refuses live streams, so `src/resolve.rs` asks YouTube's iOS cl
 
 Live audio is AAC, so unlike a normal track it is decoded and encoded again as Opus. That costs about 15 to 20% of one core on the Orange Pi, against 2 to 3% for a normal track. A live stream starts at its newest segment and can't be seeked. If no new segment has come for 10 seconds, the bot asks YouTube whether the video is still live, and moves on if it isn't; after 30 seconds without one it moves on anyway. songbird waits on the stream while no segment comes, so the controls don't answer during that time, which is why the check comes early.
 
+## Voice
+
+A request joins the requester's channel when songbird has no live call for the server. Songbird keeps a call after a failed join or a lost connection, and its `current_channel` keeps answering, so `src/actions.rs` trusts a call only when Discord's own voice state for the bot agrees. One that does not is dropped (`dropping a voice call the bot is no longer connected through`) and the join is tried again; a join that fails takes its call with it. Joins are serialised per server, so a second request never judges a join that is still being set up.
+
 ## The code
 
 | File | What it does |
