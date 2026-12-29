@@ -8,6 +8,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY assets assets
+COPY docs/COMMANDS.md docs/COMMANDS.md
 RUN cargo build --release --locked --bin tayama
 
 FROM debian:bookworm-slim

@@ -79,7 +79,6 @@ the result is not what the arrow says.
       many it took / how many were left.
 - [ ] `/play <watch?v=…&list=…>` starts at the video and continues down the list.
 - [ ] `/play <direct audio URL>` plays it.
-- [ ] `/play <path on the Pi>` plays a host file (the path must exist on the Pi).
 - [ ] `/next <song>` goes ahead of the queue and plays next.
 - [ ] `/next <playlist>` puts up to 50 tracks ahead of the queue.
 - [ ] `/pause` pauses and the panel switches to the paused state.
@@ -254,7 +253,8 @@ panel):
       allows a track to come back.
 - [ ] `/stop` during autoplay ends the session instead of starting the radio.
 - [ ] With autoplay off, draining the queue leaves the panel idle.
-- [ ] Autoplay resets to off after a restart (queue is in memory).
+- [ ] Autoplay persists across a restart (saved in settings; queued radio tracks
+      are in memory).
 
 ## 11. DJ and permissions
 
@@ -323,7 +323,7 @@ In a server with `/setup`:
 - [ ] The queue, current track, history and the queued radio tracks do **not**
       survive; autoplay itself comes back on if it was on.
 - [ ] The panel is restored and still pinned; no duplicate panel.
-- [ ] Both guilds still have all 28 commands; a newly joined guild gets them.
+- [ ] Both guilds still have all 31 commands; a newly joined guild gets them.
 - [ ] The panel keeps its buttons and jump menu after a restart.
 - [ ] A search picker opened before a restart can still queue its selected video.
 - [ ] Attachments from the previous run are cleaned from the data directory.
@@ -354,7 +354,7 @@ In a server with `/setup`:
 
 ## 16. Automated / operations
 
-- [ ] `cargo test` — 85 pass, 1 ignored.
+- [ ] `cargo test` — all tests pass (1 ignored).
 - [ ] `cargo clippy` shows only the repository's pre-existing lints.
 - [ ] On the Pi, `docker compose ps` in `/opt/tayama` shows it up, and the
       `tayama` systemd unit is disabled (`TAYAMA_DEPLOY=service` reverses both).
@@ -382,4 +382,3 @@ In a server with `/setup`:
   are not text controls.
 - `jumpsongs` typed alone toggles; use `/jumpsongs enabled:true|false` for an
   explicit value.
-- Host file paths must exist on the Pi, not on your computer.

@@ -40,10 +40,10 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 3. Invite the bot to your server with this link, with your application ID (from General Information) in place of `YOUR_APP_ID`:
 
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot+applications.commands&permissions=2251799816924176
+   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot+applications.commands&permissions=2251800085392400
    ```
 
-   It asks only for what the bot uses: seeing and sending messages, embeds, reading history, managing and pinning messages for the panel, creating the panel channel, and connecting and speaking in voice.
+   It asks only for what the bot uses: seeing and sending messages, embeds, attaching files, reading history, managing and pinning messages for the panel, creating the panel channel and setting its permissions, and connecting and speaking in voice.
 
 ### 2. Run it
 

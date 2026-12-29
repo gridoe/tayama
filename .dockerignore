@@ -1,5 +1,6 @@
 target/
 .git/
-docs/
+docs/*
+!docs/COMMANDS.md
 .env
 scripts/tayama.env

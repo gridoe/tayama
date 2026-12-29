@@ -264,6 +264,31 @@ pub async fn is_panel_message(guild_id: GuildId, message_id: MessageId) -> bool 
     inner.message == message_id
 }
 
+/// Whether Discord reported that the message no longer exists (HTTP 404 or
+/// JSON error code 10008, Unknown Message).
+fn is_unknown_message(err: &serenity::Error) -> bool {
+    match err {
+        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+            is_unknown_message_status(response.status_code.as_u16(), response.error.code)
+        }
+        _ => false,
+    }
+}
+
+fn is_unknown_message_status(status: u16, code: isize) -> bool {
+    status == 404 || code == 10008
+}
+
+/// Whether Discord rejected the request due to missing permissions (HTTP 403
+/// or JSON error code 50013).
+fn is_missing_permissions(err: &serenity::Error) -> bool {
+    matches!(
+        err,
+        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+            if response.status_code.as_u16() == 403 || response.error.code == 50013
+    )
+}
+
 /// Refresh requested by an action: it may bypass the reconciler gap, so a
 /// button click is visible immediately, but still waits out a short floor.
 pub async fn refresh_now(guild_id: GuildId) {
@@ -389,13 +414,26 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
             if inner.broken {
                 return;
             }
-            // The panel may have been deleted: only re-post once we know the
-            // message is really gone, so a transient API error cannot duplicate it.
+            // The panel may have been deleted: only re-post once Discord
+            // confirms the message is gone (404 / 10008), so a transient API
+            // error cannot duplicate it.
             warn!(%guild_id, error = %err, "panel edit failed");
-            if panel.channel.message(&http, inner.message).await.is_err() {
+            if is_unknown_message(&err) {
                 inner.broken = true;
                 drop(inner);
                 repost_panel(guild_id, panel).await;
+                return;
+            }
+            match panel.channel.message(&http, inner.message).await {
+                Ok(_) => {}
+                Err(check_err) if is_unknown_message(&check_err) => {
+                    inner.broken = true;
+                    drop(inner);
+                    repost_panel(guild_id, panel).await;
+                }
+                Err(check_err) => {
+                    warn!(%guild_id, error = %check_err, "could not verify panel message; leaving it alone");
+                }
             }
         }
         Err(_) if !force => {
@@ -411,9 +449,16 @@ async fn refresh_panel(guild_id: GuildId, panel: &Arc<Panel>, force: bool) {
 
 /// Post a fresh dedicated panel (the previous one is gone or unreadable).
 pub async fn repost(guild_id: GuildId) {
-    if let Some(panel) = get(Kind::Dedicated, guild_id) {
-        repost_panel(guild_id, &panel).await;
+    let Some(panel) = get(Kind::Dedicated, guild_id) else {
+        return;
+    };
+    let mut inner = panel.inner.lock().await;
+    if inner.broken {
+        return;
     }
+    inner.broken = true;
+    drop(inner);
+    repost_panel(guild_id, &panel).await;
 }
 
 async fn repost_panel(guild_id: GuildId, panel: &Arc<Panel>) {
@@ -738,6 +783,14 @@ pub async fn forget_channel(guild_id: GuildId, channel: ChannelId) {
     info!(%guild_id, %channel, "managed channel deleted");
 }
 
+/// Drop all in-memory panel state for a guild the bot left or was kicked from.
+pub async fn forget_guild(guild_id: GuildId) {
+    PANELS.remove(&guild_id);
+    FLOATING.remove(&guild_id);
+    NOTES.remove(&guild_id);
+    FLASHES.remove(&guild_id);
+}
+
 /// Set or replace the message that the next render should mention.
 pub fn flash(guild_id: GuildId, text: impl Into<String>) {
     let text = truncate(text.into().trim().trim_end_matches('.'), 90);
@@ -884,7 +937,7 @@ async fn create_managed_channel(
         | Permissions::MANAGE_MESSAGES
         | Permissions::READ_MESSAGE_HISTORY;
 
-    let builder = CreateChannel::new(name)
+    let builder = CreateChannel::new(name.clone())
         .kind(ChannelType::Text)
         .topic("Type a song name — requests are cleaned up automatically.")
         .permissions(vec![
@@ -900,10 +953,24 @@ async fn create_managed_channel(
             },
         ]);
 
-    let channel = guild_id
-        .create_channel(&ctx.http, builder)
-        .await
-        .map_err(|err| crate::actions::failure("create the channel", err))?;
+    let channel = match guild_id.create_channel(&ctx.http, builder).await {
+        Ok(channel) => channel,
+        Err(err) if is_missing_permissions(&err) => {
+            warn!(
+                %guild_id,
+                error = %err,
+                "missing permissions for channel overwrites; retrying without overwrites"
+            );
+            let fallback = CreateChannel::new(name)
+                .kind(ChannelType::Text)
+                .topic("Type a song name — requests are cleaned up automatically.");
+            guild_id
+                .create_channel(&ctx.http, fallback)
+                .await
+                .map_err(|err| crate::actions::failure("create the channel", err))?
+        }
+        Err(err) => return Err(crate::actions::failure("create the channel", err)),
+    };
     info!(%guild_id, channel = %channel.id, "created the managed music channel");
     Ok(channel.id)
 }
@@ -978,13 +1045,16 @@ async fn verify(guild_id: GuildId, panel: &Arc<Panel>) {
                 let _ = message.pin(&http).await;
             }
         }
-        Err(_) => {
+        Err(err) if is_unknown_message(&err) => {
             if inner.broken {
                 return;
             }
             inner.broken = true;
             drop(inner);
             repost_panel(guild_id, panel).await;
+        }
+        Err(err) => {
+            warn!(%guild_id, error = %err, "could not verify panel message; leaving it alone");
         }
     }
 }
@@ -2046,5 +2116,50 @@ mod tests {
         assert!(super::cover("a", Some(true)).ends_with("/a/hq720.jpg"));
         assert!(super::cover("a", None).ends_with("/a/hq720.jpg"));
         assert!(super::cover("a", Some(false)).ends_with("/a/hqdefault.jpg"));
+    }
+
+    #[test]
+    fn unknown_message_matches_only_404_or_10008() {
+        assert!(super::is_unknown_message_status(404, 0));
+        assert!(super::is_unknown_message_status(400, 10008));
+        assert!(super::is_unknown_message_status(404, 10008));
+        assert!(!super::is_unknown_message_status(500, 0));
+        assert!(!super::is_unknown_message_status(429, 0));
+        assert!(!super::is_unknown_message_status(403, 50013));
+        assert!(!super::is_unknown_message(&serenity::Error::Other(
+            "transient"
+        )));
+    }
+
+    #[tokio::test]
+    async fn repost_marks_panel_broken_and_forget_guild_clears_state() {
+        use serenity::all::{ChannelId, GuildId};
+
+        let guild_id = GuildId::new(987_654_321);
+        let channel_id = ChannelId::new(123);
+        let message_id = MessageId::new(456);
+        let panel = super::register(guild_id, channel_id, message_id);
+        super::FLOATING.insert(
+            guild_id,
+            super::new_panel(Kind::Floating, channel_id, message_id),
+        );
+        super::NOTES.insert(guild_id, (channel_id, message_id));
+        super::FLASHES.insert(
+            guild_id,
+            super::Flash {
+                text: "hi".to_owned(),
+                until: Instant::now() + Duration::from_secs(5),
+            },
+        );
+
+        assert!(!panel.inner.lock().await.broken);
+        super::repost(guild_id).await;
+        assert!(panel.inner.lock().await.broken);
+
+        super::forget_guild(guild_id).await;
+        assert!(!super::PANELS.contains_key(&guild_id));
+        assert!(!super::FLOATING.contains_key(&guild_id));
+        assert!(!super::NOTES.contains_key(&guild_id));
+        assert!(!super::FLASHES.contains_key(&guild_id));
     }
 }

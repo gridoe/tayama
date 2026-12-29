@@ -92,20 +92,63 @@ async fn forget_cache() {
 }
 
 fn load() -> Store {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let file_path = path();
+    match std::fs::read_to_string(&file_path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::error!(
+                    path = ?file_path,
+                    error = %err,
+                    "corrupt playlists file; preserving backup and starting with defaults"
+                );
+                preserve_corrupt(&file_path);
+                Store::default()
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Store::default(),
+        Err(err) => {
+            tracing::error!(
+                path = ?file_path,
+                error = %err,
+                "could not read playlists file; preserving backup and starting with defaults"
+            );
+            preserve_corrupt(&file_path);
+            Store::default()
+        }
+    }
+}
+
+fn preserve_corrupt(file_path: &std::path::Path) {
+    let mut backup = file_path.as_os_str().to_os_string();
+    backup.push(".corrupt");
+    let backup = PathBuf::from(backup);
+    if let Err(err) = std::fs::copy(file_path, &backup) {
+        tracing::error!(
+            path = ?file_path,
+            backup = ?backup,
+            error = %err,
+            "could not preserve corrupt playlists file"
+        );
+    }
 }
 
 fn save_store(store: &Store) -> Result<()> {
+    use std::io::Write;
+
     let path = path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("cannot create {parent:?}"))?;
     }
     let temporary = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(store)?;
-    std::fs::write(&temporary, json).with_context(|| format!("cannot write {temporary:?}"))?;
+    let mut file = std::fs::File::create(&temporary)
+        .with_context(|| format!("cannot create {temporary:?}"))?;
+    file.write_all(&json)
+        .with_context(|| format!("cannot write {temporary:?}"))?;
+    file.sync_all()
+        .with_context(|| format!("cannot sync {temporary:?}"))?;
+    drop(file);
     std::fs::rename(&temporary, &path).with_context(|| format!("cannot replace {path:?}"))?;
     Ok(())
 }
@@ -389,8 +432,12 @@ mod tests {
         assert_eq!(summaries(&store, guild).len(), 1);
     }
 
+    /// The tests below swap the global data path, so they must not overlap.
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn cache_serves_reads_until_it_is_forgotten() {
+        let _guard = TEST_LOCK.lock().await;
         let dir =
             std::env::temp_dir().join(format!("tayama-playlists-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -449,5 +496,30 @@ mod tests {
         assert_eq!(playlist.name, "Chill");
         assert_eq!(playlist.tracks[0].video_id, "id0");
         assert_eq!(playlist.tracks[0].duration, Some(200));
+    }
+
+    #[tokio::test]
+    async fn corrupt_file_is_preserved_before_falling_back_to_defaults() {
+        let _guard = TEST_LOCK.lock().await;
+        let dir =
+            std::env::temp_dir().join(format!("tayama-playlists-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("playlists.json");
+        std::fs::write(&file, "{ not valid json").expect("write corrupt playlists");
+        super::set_test_path(Some(file.clone()));
+        super::forget_cache().await;
+
+        let loaded = super::load();
+        assert!(loaded.guilds.is_empty());
+        let backup = dir.join("playlists.json.corrupt");
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("corrupt backup must exist"),
+            "{ not valid json"
+        );
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

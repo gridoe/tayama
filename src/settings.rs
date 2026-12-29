@@ -166,20 +166,63 @@ async fn forget_cache() {
 }
 
 fn load() -> Settings {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let file_path = path();
+    match std::fs::read_to_string(&file_path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(settings) => settings,
+            Err(err) => {
+                tracing::error!(
+                    path = ?file_path,
+                    error = %err,
+                    "corrupt settings file; preserving backup and starting with defaults"
+                );
+                preserve_corrupt(&file_path);
+                Settings::default()
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(err) => {
+            tracing::error!(
+                path = ?file_path,
+                error = %err,
+                "could not read settings file; preserving backup and starting with defaults"
+            );
+            preserve_corrupt(&file_path);
+            Settings::default()
+        }
+    }
+}
+
+fn preserve_corrupt(file_path: &std::path::Path) {
+    let mut backup = file_path.as_os_str().to_os_string();
+    backup.push(".corrupt");
+    let backup = PathBuf::from(backup);
+    if let Err(err) = std::fs::copy(file_path, &backup) {
+        tracing::error!(
+            path = ?file_path,
+            backup = ?backup,
+            error = %err,
+            "could not preserve corrupt settings file"
+        );
+    }
 }
 
 fn save(settings: &Settings) -> Result<()> {
+    use std::io::Write;
+
     let path = path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("cannot create {parent:?}"))?;
     }
     let temporary = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(settings)?;
-    std::fs::write(&temporary, json).with_context(|| format!("cannot write {temporary:?}"))?;
+    let mut file = std::fs::File::create(&temporary)
+        .with_context(|| format!("cannot create {temporary:?}"))?;
+    file.write_all(&json)
+        .with_context(|| format!("cannot write {temporary:?}"))?;
+    file.sync_all()
+        .with_context(|| format!("cannot sync {temporary:?}"))?;
+    drop(file);
     std::fs::rename(&temporary, &path).with_context(|| format!("cannot replace {path:?}"))?;
     Ok(())
 }
@@ -888,6 +931,31 @@ mod tests {
         super::clear_floating(guild).await.expect("clear");
         super::forget_cache().await;
         assert!(super::floating_panels().await.is_empty());
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn corrupt_file_is_preserved_before_falling_back_to_defaults() {
+        let _guard = TEST_LOCK.lock().await;
+        let dir =
+            std::env::temp_dir().join(format!("tayama-settings-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{ not valid json").expect("write corrupt settings");
+        super::set_test_path(Some(file.clone()));
+        super::forget_cache().await;
+
+        let loaded = super::load();
+        assert!(loaded.guilds.is_empty());
+        let backup = dir.join("settings.json.corrupt");
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("corrupt backup must exist"),
+            "{ not valid json"
+        );
 
         super::set_test_path(None);
         super::forget_cache().await;

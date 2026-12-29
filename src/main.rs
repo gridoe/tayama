@@ -35,7 +35,7 @@ use serenity::all::{
     CreateSelectMenuOption, EditInteractionResponse, EditMessage, EventHandler, GatewayError,
     GatewayIntents, Guild, GuildChannel, GuildId, Interaction, Message, MessageBuilder,
     MessageFlags, MessageId, PartialChannel, Permissions, Ready, ResolvedOption, ResolvedValue,
-    RoleId, UserId, VoiceState,
+    RoleId, UnavailableGuild, UserId, VoiceState,
 };
 use songbird::{SerenityInit, Songbird};
 use tracing::{error, info, warn};
@@ -45,7 +45,10 @@ use crate::queue::RequestedBy;
 
 /// Per-user cooldown for text-channel requests.
 static COOLDOWN: LazyLock<DashMap<UserId, Instant>> = LazyLock::new(DashMap::new);
+/// Guilds for which slash commands have already been registered this run.
+static REGISTERED: LazyLock<DashMap<GuildId, ()>> = LazyLock::new(DashMap::new);
 const COOLDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_QUERY_LEN: usize = 500;
 /// How long a cooldown entry is kept for the occasional prune. Entries are tiny,
 /// but a long-lived bot in many guilds must not accumulate one per user forever.
 const COOLDOWN_RETENTION: Duration = Duration::from_secs(60);
@@ -265,7 +268,7 @@ impl EventHandler for Handler {
             remove_message(&ctx, &message).await;
         }
 
-        if content.chars().count() > 500 {
+        if content.chars().count() > MAX_QUERY_LEN {
             if audio {
                 remove_message(&ctx, &message).await;
             }
@@ -367,11 +370,27 @@ impl EventHandler for Handler {
     }
 
     async fn guild_create(&self, ctx: Context, guild: Guild, is_new: Option<bool>) {
-        // A genuine join (as opposed to the startup flood of cached guilds):
-        // give the new server its commands immediately.
-        if is_new == Some(true) {
-            info!(guild_id = %guild.id, "joined a guild; registering commands");
+        if !REGISTERED.contains_key(&guild.id) {
+            if is_new == Some(true) {
+                info!(guild_id = %guild.id, "joined a guild; registering commands");
+            } else {
+                info!(guild_id = %guild.id, "guild arrived after ready; registering commands");
+            }
             register_commands(&ctx, guild.id).await;
+        }
+    }
+
+    async fn guild_delete(
+        &self,
+        _ctx: Context,
+        incomplete: UnavailableGuild,
+        _full: Option<Guild>,
+    ) {
+        if !incomplete.unavailable {
+            info!(guild_id = %incomplete.id, "left guild; cleaning up state");
+            REGISTERED.remove(&incomplete.id);
+            panel::forget_guild(incomplete.id).await;
+            queue::forget(incomplete.id);
         }
     }
 
@@ -685,7 +704,10 @@ fn attachment_title(filename: &str) -> String {
 
 async fn register_commands(ctx: &Context, guild_id: GuildId) {
     match guild_id.set_commands(&ctx.http, commands()).await {
-        Ok(cmds) => info!(%guild_id, count = cmds.len(), "registered guild commands"),
+        Ok(cmds) => {
+            REGISTERED.insert(guild_id, ());
+            info!(%guild_id, count = cmds.len(), "registered guild commands");
+        }
         Err(err) => error!(%guild_id, error = %err, "guild command registration failed"),
     }
 }
@@ -735,8 +757,8 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             .await
             .map(|channel| format!("Joined <#{channel}>")),
         "stay" => stay_command(ctx, &command, &songbird, guild_id, user_id).await,
-        "djrole" => set_dj_role_command(guild_id, role_named(&command, "role")).await,
-        "djmode" => djmode_command(guild_id, boolean_named(&command, "enabled")).await,
+        "djrole" => set_dj_role_command(&command, guild_id, role_named(&command, "role")).await,
+        "djmode" => djmode_command(&command, guild_id, boolean_named(&command, "enabled")).await,
         "leave" => {
             let _ = settings::set_stay_channel(guild_id, None).await;
             let result = actions::leave(&songbird, guild_id).await;
@@ -748,6 +770,8 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             let raw = raw.trim();
             if raw.is_empty() {
                 Err("Usage: /play <song name | YouTube URL | playlist>".to_owned())
+            } else if raw.chars().count() > MAX_QUERY_LEN {
+                Err("That request is too long.".to_owned())
             } else {
                 actions::request(ctx, &songbird, guild_id, requested_by(&command), raw).await
             }
@@ -757,6 +781,8 @@ async fn handle_command(ctx: &Context, command: CommandInteraction) {
             let raw = raw.trim();
             if raw.is_empty() {
                 Err("Usage: /next <song name | YouTube URL | playlist>".to_owned())
+            } else if raw.chars().count() > MAX_QUERY_LEN {
+                Err("That request is too long.".to_owned())
             } else {
                 actions::request_next(ctx, &songbird, guild_id, requested_by(&command), raw).await
             }
@@ -966,7 +992,14 @@ fn setting_error(err: anyhow::Error) -> String {
 }
 
 /// `/djrole`: remember the role and turn enforcement on, or forget both.
-async fn set_dj_role_command(guild_id: GuildId, role: Option<RoleId>) -> Result<String, String> {
+async fn set_dj_role_command(
+    command: &CommandInteraction,
+    guild_id: GuildId,
+    role: Option<RoleId>,
+) -> Result<String, String> {
+    if !may_manage_guild(command) {
+        return Err("You need the Manage Server permission.".to_owned());
+    }
     match role {
         Some(role) => {
             settings::set_dj_role(guild_id, Some(role))
@@ -990,7 +1023,14 @@ async fn set_dj_role_command(guild_id: GuildId, role: Option<RoleId>) -> Result<
 }
 
 /// `/djmode`: turn the restriction on or off without forgetting the role.
-async fn djmode_command(guild_id: GuildId, enabled: Option<bool>) -> Result<String, String> {
+async fn djmode_command(
+    command: &CommandInteraction,
+    guild_id: GuildId,
+    enabled: Option<bool>,
+) -> Result<String, String> {
+    if !may_manage_guild(command) {
+        return Err("You need the Manage Server permission.".to_owned());
+    }
     let enabled = match enabled {
         Some(enabled) => enabled,
         None => !settings::dj_mode(guild_id).await,
@@ -1380,6 +1420,10 @@ async fn search_command(ctx: &Context, command: &CommandInteraction, guild_id: G
     let query = query.trim().to_owned();
     if query.is_empty() {
         respond(ctx, command, "Usage: /search <words>").await;
+        return;
+    }
+    if query.chars().count() > MAX_QUERY_LEN {
+        respond(ctx, command, "That search is too long.").await;
         return;
     }
 
@@ -1804,7 +1848,10 @@ async fn respond(ctx: &Context, command: &CommandInteraction, message: impl Into
 }
 
 async fn notify(ctx: &Context, channel_id: ChannelId, text: String, delete_after: u64) {
-    match channel_id.say(&ctx.http, text).await {
+    let builder = CreateMessage::new()
+        .content(text)
+        .allowed_mentions(CreateAllowedMentions::new());
+    match channel_id.send_message(&ctx.http, builder).await {
         Ok(message) => {
             if delete_after > 0 {
                 let http = ctx.http.clone();
@@ -2168,6 +2215,8 @@ fn commands() -> Vec<CreateCommand> {
             ),
         CreateCommand::new("requestchannel")
             .description("(Legacy) Queue plain messages in a channel, without a panel")
+            .default_member_permissions(Permissions::MANAGE_GUILD)
+            .dm_permission(false)
             .add_option(CreateCommandOption::new(
                 CommandOptionType::Channel,
                 "channel",
@@ -2215,50 +2264,121 @@ async fn main() -> anyhow::Result<()> {
         intents |= GatewayIntents::MESSAGE_CONTENT;
     }
 
-    let mut client = Client::builder(token, intents)
-        .event_handler(Handler)
-        .register_songbird()
-        .await?;
-
-    let songbird = client
-        .data
-        .read()
-        .await
-        .get::<songbird::SongbirdKey>()
-        .cloned();
-    let shards = Arc::clone(&client.shard_manager);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         stop_requested().await;
         info!("shutting down");
-        // Leave every voice channel first: a bot that just exits stays shown
-        // in them, silent, until Discord times its session out.
-        if let Some(songbird) = songbird {
-            let calls: Vec<GuildId> = songbird
-                .iter()
-                .map(|(guild_id, _)| GuildId::new(guild_id.0.get()))
-                .collect();
-            for guild_id in calls {
-                let _ = actions::leave(&songbird, guild_id).await;
-            }
-            // The leave goes out over the gateway, which closes next.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        shards.shutdown_all().await;
+        let _ = shutdown_tx.send(true);
     });
 
     info!(version = env!("CARGO_PKG_VERSION"), "starting bot");
-    match client.start().await {
-        Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => {
-            Err(anyhow::anyhow!(
-                "The bot's Message Content intent is off. Turn it on in the developer portal \
-             (Bot, Privileged Gateway Intents), or set ENABLE_TEXT_REQUESTS=false."
-            ))
+    let mut attempt = 0usize;
+    loop {
+        let mut client = Client::builder(&token, intents)
+            .event_handler(Handler)
+            .register_songbird()
+            .await?;
+
+        let songbird = client
+            .data
+            .read()
+            .await
+            .get::<songbird::SongbirdKey>()
+            .cloned();
+        let shards = Arc::clone(&client.shard_manager);
+        let mut stop_client = shutdown_rx.clone();
+        let killer = tokio::spawn(async move {
+            while !*stop_client.borrow() {
+                if stop_client.changed().await.is_err() {
+                    return;
+                }
+            }
+            // Leave every voice channel first: a bot that just exits stays shown
+            // in them, silent, until Discord times its session out.
+            if let Some(songbird) = songbird {
+                let calls: Vec<GuildId> = songbird
+                    .iter()
+                    .map(|(guild_id, _)| GuildId::new(guild_id.0.get()))
+                    .collect();
+                for guild_id in calls {
+                    let _ = actions::leave(&songbird, guild_id).await;
+                }
+                // The leave goes out over the gateway, which closes next.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            shards.shutdown_all().await;
+        });
+
+        let result = client.start().await;
+        if *shutdown_rx.borrow() {
+            let _ = killer.await;
+            return Ok(());
         }
-        result => Ok(result?),
+        killer.abort();
+
+        match result {
+            Ok(()) => return Ok(()),
+            Err(serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)) => {
+                return Err(anyhow::anyhow!(
+                    "The bot's Message Content intent is off. Turn it on in the developer portal \
+                 (Bot, Privileged Gateway Intents), or set ENABLE_TEXT_REQUESTS=false."
+                ));
+            }
+            Err(err) if is_transient_startup_error(&err) => {
+                let delay = STARTUP_BACKOFF
+                    .get(attempt)
+                    .copied()
+                    .unwrap_or_else(|| *STARTUP_BACKOFF.last().unwrap_or(&Duration::from_secs(30)));
+                attempt = attempt.saturating_add(1);
+                warn!(
+                    attempt,
+                    delay_secs = delay.as_secs(),
+                    error = %err,
+                    "transient error starting bot; retrying"
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+const STARTUP_BACKOFF: &[Duration] = &[
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
+
+fn is_transient_startup_error(err: &serenity::Error) -> bool {
+    match err {
+        serenity::Error::Http(serenity::http::HttpError::Request(_))
+        | serenity::Error::Io(_)
+        | serenity::Error::Tungstenite(_) => true,
+        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+            let status = response.status_code.as_u16();
+            status == 429 || (500..600).contains(&status)
+        }
+        serenity::Error::Gateway(
+            GatewayError::Closed(_)
+            | GatewayError::ReconnectFailure
+            | GatewayError::HeartbeatFailed
+            | GatewayError::ExpectedHello,
+        ) => true,
+        _ => false,
     }
 }
 
 /// Docker and systemd stop the bot with SIGTERM; Ctrl+C works when run by hand.
+#[cfg(unix)]
 async fn stop_requested() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("SIGTERM handler");
@@ -2266,6 +2386,11 @@ async fn stop_requested() {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
+}
+
+#[cfg(not(unix))]
+async fn stop_requested() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[cfg(test)]
@@ -2434,5 +2559,44 @@ mod tests {
             super::not_your_picker(owner, "sam", UserId::new(2)).as_deref(),
             Some("This search is sam's. Type `!song name` for your own.")
         );
+    }
+
+    #[test]
+    fn requestchannel_requires_manage_guild_and_disables_dms() {
+        use serenity::all::Permissions;
+
+        let json = serde_json::to_value(super::commands()).expect("commands serialise");
+        let cmd = json
+            .as_array()
+            .expect("command list")
+            .iter()
+            .find(|command| command["name"] == "requestchannel")
+            .expect("requestchannel command must be registered");
+        assert_eq!(
+            cmd["default_member_permissions"],
+            Permissions::MANAGE_GUILD.bits().to_string()
+        );
+        assert_eq!(cmd["dm_permission"], false);
+    }
+
+    #[test]
+    fn startup_error_classification_skips_auth_and_intent_errors() {
+        use serenity::all::GatewayError;
+
+        assert!(super::is_transient_startup_error(&serenity::Error::Io(
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "dns timeout")
+        )));
+        assert!(super::is_transient_startup_error(
+            &serenity::Error::Gateway(GatewayError::ReconnectFailure)
+        ));
+        assert!(!super::is_transient_startup_error(
+            &serenity::Error::Gateway(GatewayError::DisallowedGatewayIntents)
+        ));
+        assert!(!super::is_transient_startup_error(
+            &serenity::Error::Gateway(GatewayError::InvalidAuthentication)
+        ));
+        assert!(!super::is_transient_startup_error(&serenity::Error::Other(
+            "fatal"
+        )));
     }
 }
