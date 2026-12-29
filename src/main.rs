@@ -2250,6 +2250,7 @@ async fn main() -> anyhow::Result<()> {
     // The queue is in memory, so anything left in the attachment folder is an
     // orphan from the previous run.
     attachments::clean_on_start();
+    resolve::keep_visitors(settings::data_dir().join("visitors.json"));
 
     if let Ok(seconds) = env::var("TAYAMA_SECONDS").map(|value| value.parse::<u64>()) {
         let seconds = seconds.map_err(|_| anyhow::anyhow!("TAYAMA_SECONDS must be a number"))?;

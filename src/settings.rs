@@ -151,8 +151,12 @@ fn path() -> PathBuf {
     if let Some(path) = TEST_PATH.lock().expect("test path").clone() {
         return path;
     }
-    let dir = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
-    PathBuf::from(dir).join("settings.json")
+    data_dir().join("settings.json")
+}
+
+/// The folder everything the bot keeps lives in.
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("TAYAMA_DATA_DIR").map_or_else(|| "/opt/tayama/data".into(), PathBuf::from)
 }
 
 #[cfg(test)]

@@ -18,14 +18,15 @@
 //! segments, which `live.rs` plays.
 
 use std::future::Future;
-use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use dashmap::DashMap;
 use reqwest::Client;
 use serde_json::{Value, json};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 const BASE: &str = "https://www.youtube.com";
 
@@ -55,9 +56,16 @@ const VISIONOS_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 pub const STREAM_DEADLINE: Duration = Duration::from_secs(6);
 /// Alternate nodes tried at most, so a dead host cannot stall a track start.
 const MAX_MIRRORS: usize = 3;
-/// How long a track resolved for the queue's confirmation stays usable for
-/// the playback that follows it.
-const RECENT_TTL: Duration = Duration::from_secs(120);
+/// How long a stream is kept when its URL does not say when it expires, and a
+/// live one, whose URL says nothing about how long the broadcast lasts.
+const SHORT_TTL: Duration = Duration::from_secs(120);
+/// A URL is not used again this close to its expiry, on top of the track's own
+/// length: one that lapses mid-track has to be asked for again.
+const EXPIRY_MARGIN: Duration = Duration::from_secs(10 * 60);
+/// Streams kept at most.
+const STREAMS_KEPT: usize = 200;
+/// How long a bot check counts as still standing for work that can wait.
+const REFUSAL_MEMORY: Duration = Duration::from_secs(10 * 60);
 
 /// One client for every player request: `Client` clones share the connection
 /// pool, so a track start does not pay for a fresh TLS handshake.
@@ -71,9 +79,17 @@ static CLIENT: LazyLock<Client> = LazyLock::new(|| {
 /// What the guest clients share across requests.
 static SESSION: Session = Session::new();
 
-/// Streams resolved a moment ago, by video id. Pasting a link resolves it to
-/// name the track; playing it a moment later would ask the player again.
-static RECENT: LazyLock<DashMap<String, (Instant, Resolved)>> = LazyLock::new(DashMap::new);
+/// Resolved streams by video id, with the moment they stop being usable. Their
+/// URLs last about six hours, so naming a pasted track, playing it, repeating
+/// it and going back to it are one `player` request, not four: every one of
+/// them counts towards YouTube's bot check.
+type Streams = DashMap<String, (Instant, Resolved)>;
+static STREAMS: LazyLock<Streams> = LazyLock::new(DashMap::new);
+
+/// One resolve per video at a time: a track that starts while it is still being
+/// prefetched waits for that answer instead of asking for its own.
+static IN_FLIGHT: LazyLock<DashMap<String, Arc<tokio::sync::Mutex<()>>>> =
+    LazyLock::new(DashMap::new);
 
 #[derive(Clone)]
 pub struct Resolved {
@@ -164,7 +180,21 @@ pub fn client() -> Result<Client> {
 /// skipped for the next half hour, and the visitor it was tied to dropped.
 pub fn note_visionos_cutoff() {
     SESSION.note_cutoff(Instant::now());
+    // The other VISIONOS streams would be cut off the same way.
+    STREAMS.retain(|_, (_, stream)| !stream.is_visionos);
     info!("VISIONOS streams are being cut off; using IOS_PRODUCER for a while");
+}
+
+/// Keep the visitors in `path` from now on, starting with the ones saved there,
+/// so a restart does not go back to being a stranger to YouTube.
+pub fn keep_visitors(path: PathBuf) {
+    SESSION.keep_in(path);
+}
+
+/// Whether YouTube's bot check refused the last request, not long ago. Work
+/// that can wait, such as a prefetch, should: more requests only prolong it.
+pub fn recently_refused() -> bool {
+    SESSION.recently_refused(Instant::now())
 }
 
 /// Which guest client a request is made as.
@@ -209,6 +239,28 @@ struct Session {
     visionos_visitor: Mutex<Option<String>>,
     producer_visitor: Mutex<Option<String>>,
     visionos_until: Mutex<Option<Instant>>,
+    /// When the bot check last refused every client; cleared by a stream.
+    refused_at: Mutex<Option<Instant>>,
+    /// Where the visitors are kept across restarts, when they are.
+    file: Mutex<Option<PathBuf>>,
+}
+
+/// The visitors as saved on disk.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SavedVisitors {
+    visionos: Option<String>,
+    ios_producer: Option<String>,
+}
+
+fn write_visitors(path: &Path, visitors: &SavedVisitors) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("cannot create {parent:?}"))?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(visitors)?)
+        .with_context(|| format!("cannot write {temporary:?}"))?;
+    std::fs::rename(&temporary, path).with_context(|| format!("cannot replace {path:?}"))
 }
 
 impl Session {
@@ -217,7 +269,60 @@ impl Session {
             visionos_visitor: Mutex::new(None),
             producer_visitor: Mutex::new(None),
             visionos_until: Mutex::new(None),
+            refused_at: Mutex::new(None),
+            file: Mutex::new(None),
         }
+    }
+
+    /// Take over the visitors saved in `path`, and save them there from now on.
+    /// A missing or unreadable file only means starting without any.
+    fn keep_in(&self, path: PathBuf) {
+        let saved: SavedVisitors = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for (guest, visitor) in [
+            (Guest::Visionos, saved.visionos),
+            (Guest::IosProducer, saved.ios_producer),
+        ] {
+            *self
+                .slot(guest)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                visitor.filter(|visitor| !visitor.is_empty());
+        }
+        *self.file.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
+    }
+
+    /// Save the visitors, if they are kept. Losing them costs one refused
+    /// request after a restart, so a failure is only worth a log line.
+    fn save(&self) {
+        // Held across the write, so two saves cannot land in the wrong order.
+        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(path) = file.as_deref() else {
+            return;
+        };
+        let visitors = SavedVisitors {
+            visionos: self.visitor(Guest::Visionos),
+            ios_producer: self.visitor(Guest::IosProducer),
+        };
+        if let Err(err) = write_visitors(path, &visitors) {
+            warn!(error = %format!("{err:#}"), "could not save the YouTube visitors");
+        }
+    }
+
+    fn note_answer(&self, refused_at: Option<Instant>) {
+        *self
+            .refused_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = refused_at;
+    }
+
+    fn recently_refused(&self, now: Instant) -> bool {
+        self.refused_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|at| now.saturating_duration_since(at) < REFUSAL_MEMORY)
     }
 
     fn slot(&self, guest: Guest) -> &Mutex<Option<String>> {
@@ -239,13 +344,18 @@ impl Session {
             .slot(guest)
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(visitor);
+        self.save();
     }
 
     fn clear_visitor(&self, guest: Guest) {
-        *self
+        let held = self
             .slot(guest)
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if held.is_some() {
+            self.save();
+        }
     }
 
     fn cooling(&self, now: Instant) -> bool {
@@ -290,42 +400,102 @@ fn wants_live_check(err: &anyhow::Error) -> bool {
         || err.downcast_ref::<NoAudioStream>().is_some()
 }
 
-/// [`resolve`], but a stream resolved a moment ago for the same video (to name
-/// it in the queue) is used once instead of asking the player again.
+/// [`resolve`], but a stream resolved earlier is used again while its URL still
+/// has time left, and concurrent callers for one video share one request.
 pub async fn resolve_cached(video_id: &str) -> Result<Resolved> {
-    if let Some(recent) = take_recent(video_id) {
-        debug!(%video_id, "using the stream resolved a moment ago");
-        return Ok(recent);
+    if let Some(stream) = cached(video_id) {
+        debug!(%video_id, "using the stream resolved earlier");
+        return Ok(stream);
     }
-    resolve(video_id).await
+    let turn = Arc::clone(&IN_FLIGHT.entry(video_id.to_owned()).or_default());
+    let resolved = {
+        let _turn = turn.lock().await;
+        // Whoever had the turn before may just have found it.
+        match cached(video_id) {
+            Some(stream) => Ok(stream),
+            None => resolve(video_id).await.inspect(|resolved| {
+                remember(video_id, resolved);
+            }),
+        }
+    };
+    // Ours and the map's: nobody else is waiting for a turn.
+    IN_FLIGHT.remove_if(video_id, |_, lock| Arc::strong_count(lock) <= 2);
+    resolved
 }
 
-/// Keep `resolved` for the playback that follows the request.
-pub fn remember(video_id: &str, resolved: &Resolved) {
-    remember_at(&RECENT, video_id, resolved, Instant::now());
+/// [`resolve`] for a stream whose URL stopped working: the kept one is dropped,
+/// and the new one kept in its place.
+pub async fn resolve_again(video_id: &str) -> Result<Resolved> {
+    STREAMS.remove(video_id);
+    let resolved = resolve(video_id).await?;
+    remember(video_id, &resolved);
+    Ok(resolved)
 }
 
-fn take_recent(video_id: &str) -> Option<Resolved> {
-    take_at(&RECENT, video_id, Instant::now())
+/// Whether playing `video_id` now needs no request to the player.
+pub fn is_cached(video_id: &str) -> bool {
+    cached(video_id).is_some()
+}
+
+fn cached(video_id: &str) -> Option<Resolved> {
+    cached_at(&STREAMS, video_id, Instant::now())
+}
+
+fn remember(video_id: &str, resolved: &Resolved) {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    remember_at(&STREAMS, video_id, resolved, Instant::now(), since_epoch);
+}
+
+/// How long `resolved` can be started from now, or `None` when its URL would
+/// lapse before the track is over.
+fn usable_for(resolved: &Resolved, since_epoch: Duration) -> Option<Duration> {
+    if resolved.live {
+        return Some(SHORT_TTL);
+    }
+    let expiry = reqwest::Url::parse(&resolved.url).ok().and_then(|url| {
+        url.query_pairs()
+            .find(|(name, _)| name == "expire")
+            .and_then(|(_, value)| value.parse::<u64>().ok())
+    });
+    let Some(expiry) = expiry else {
+        return Some(SHORT_TTL);
+    };
+    Duration::from_secs(expiry)
+        .checked_sub(since_epoch)?
+        .checked_sub(EXPIRY_MARGIN)?
+        .checked_sub(resolved.duration.unwrap_or_default())
+        .filter(|left| !left.is_zero())
 }
 
 fn remember_at(
-    map: &DashMap<String, (Instant, Resolved)>,
+    streams: &Streams,
     video_id: &str,
     resolved: &Resolved,
     now: Instant,
+    since_epoch: Duration,
 ) {
-    map.retain(|_, (at, _)| now.saturating_duration_since(*at) < RECENT_TTL);
-    map.insert(video_id.to_owned(), (now, resolved.clone()));
+    streams.retain(|_, (until, _)| now < *until);
+    let Some(left) = usable_for(resolved, since_epoch) else {
+        return;
+    };
+    if streams.len() >= STREAMS_KEPT {
+        let soonest = streams
+            .iter()
+            .min_by_key(|entry| entry.value().0)
+            .map(|entry| entry.key().clone());
+        if let Some(soonest) = soonest {
+            streams.remove(&soonest);
+        }
+    }
+    streams.insert(video_id.to_owned(), (now + left, resolved.clone()));
 }
 
-fn take_at(
-    map: &DashMap<String, (Instant, Resolved)>,
-    video_id: &str,
-    now: Instant,
-) -> Option<Resolved> {
-    let (_, (at, resolved)) = map.remove(video_id)?;
-    (now.saturating_duration_since(at) < RECENT_TTL).then_some(resolved)
+fn cached_at(streams: &Streams, video_id: &str, now: Instant) -> Option<Resolved> {
+    let entry = streams.get(video_id)?;
+    let (until, resolved) = entry.value();
+    (now < *until).then(|| resolved.clone())
 }
 
 /// The live stream behind `video_id`, through the iOS client, or `None` when
@@ -385,7 +555,10 @@ where
     let mut errors = Vec::new();
     for &guest in guests {
         match attempt(session, guest, video_id, &fetch).await {
-            Ok(resolved) => return Ok(resolved),
+            Ok(resolved) => {
+                session.note_answer(None);
+                return Ok(resolved);
+            }
             Err(err) => {
                 debug!(%video_id, ?guest, error = %err, "guest client did not give a stream");
                 errors.push(err);
@@ -402,7 +575,11 @@ where
         })
         .unwrap_or_default()
         .min(errors.len().saturating_sub(1));
-    Err(errors.swap_remove(at))
+    let err = errors.swap_remove(at);
+    if is_bot_refusal(&err) {
+        session.note_answer(Some(now));
+    }
+    Err(err)
 }
 
 /// One guest client's try, with the visitor handling: send the adopted visitor,
@@ -897,10 +1074,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Guest, IOS_PRODUCER_USER_AGENT, Identity, RECENT_TTL, Refused, Resolved, Session,
-        USER_AGENT, failover_url, is_bot_refusal, mirror_candidates, mirror_url, mn_mirrors, pick,
-        player_body, refusal, remember_at, request_headers, resolve_recorded_via, take_at,
-        wants_live_check,
+        EXPIRY_MARGIN, Guest, IOS_PRODUCER_USER_AGENT, Identity, REFUSAL_MEMORY, Refused, Resolved,
+        SHORT_TTL, STREAMS_KEPT, Session, USER_AGENT, cached_at, failover_url, is_bot_refusal,
+        mirror_candidates, mirror_url, mn_mirrors, pick, player_body, refusal, remember_at,
+        request_headers, resolve_recorded_via, usable_for, wants_live_check,
     };
 
     #[test]
@@ -1329,25 +1506,143 @@ mod tests {
         assert_eq!(chosen, NODE_URL);
     }
 
+    /// A stream whose URL expires `left` after [`EPOCH`].
+    fn expiring(left: Duration) -> Resolved {
+        let expire = (EPOCH + left).as_secs();
+        let url = format!("https://rr1---sn-a.googlevideo.com/v?expire={expire}&itag=251");
+        pick(&audio_response(&url), "vid", Guest::Visionos).unwrap()
+    }
+
+    const EPOCH: Duration = Duration::from_secs(1_800_000_000);
+    const HOUR: Duration = Duration::from_secs(3600);
+
     #[test]
-    fn a_resolved_stream_is_used_once_and_only_while_fresh() {
+    fn a_stream_is_used_again_until_its_url_is_about_to_lapse() {
         let map = DashMap::new();
         let start = Instant::now();
-        let resolved = pick(&audio_response("u"), "vid", Guest::Visionos).unwrap();
+        let mut resolved = expiring(6 * HOUR);
+        resolved.duration = Some(HOUR);
 
-        remember_at(&map, "vid", &resolved, start);
-        let taken = take_at(&map, "vid", start + Duration::from_secs(5)).expect("fresh");
-        assert_eq!(taken.url, "u");
-        // Used up.
-        assert!(take_at(&map, "vid", start + Duration::from_secs(6)).is_none());
+        remember_at(&map, "vid", &resolved, start, EPOCH);
+        // More than once, unlike a stream that is handed over.
+        for _ in 0..2 {
+            let again = cached_at(&map, "vid", start + 4 * HOUR).expect("still good");
+            assert_eq!(again.url, resolved.url);
+        }
+        // Started now, the hour-long track would outlive its URL.
+        let last = 5 * HOUR - EXPIRY_MARGIN;
+        assert!(cached_at(&map, "vid", start + last).is_none());
 
-        remember_at(&map, "vid", &resolved, start);
-        assert!(take_at(&map, "vid", start + RECENT_TTL).is_none());
-        assert!(map.is_empty());
-
-        // Stale entries are swept when a new one is remembered.
-        remember_at(&map, "old", &resolved, start);
-        remember_at(&map, "new", &resolved, start + RECENT_TTL * 2);
+        // Swept when the next one is kept.
+        remember_at(
+            &map,
+            "new",
+            &expiring(12 * HOUR),
+            start + last,
+            EPOCH + last,
+        );
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn streams_without_a_useful_expiry_are_hardly_kept() {
+        // Nothing in the URL to go by.
+        let plain = pick(&audio_response("u"), "vid", Guest::Visionos).unwrap();
+        assert_eq!(usable_for(&plain, EPOCH), Some(SHORT_TTL));
+
+        let mut live = expiring(6 * HOUR);
+        live.live = true;
+        assert_eq!(usable_for(&live, EPOCH), Some(SHORT_TTL));
+
+        // Lapsed, or as good as.
+        assert_eq!(usable_for(&expiring(Duration::ZERO), EPOCH), None);
+        assert_eq!(usable_for(&expiring(EXPIRY_MARGIN), EPOCH), None);
+        assert_eq!(usable_for(&expiring(HOUR), EPOCH + 2 * HOUR), None);
+    }
+
+    #[test]
+    fn the_kept_streams_stay_bounded() {
+        let map = DashMap::new();
+        let start = Instant::now();
+        remember_at(&map, "soonest", &expiring(2 * HOUR), start, EPOCH);
+        for index in 0..STREAMS_KEPT {
+            remember_at(
+                &map,
+                &format!("id{index}"),
+                &expiring(6 * HOUR),
+                start,
+                EPOCH,
+            );
+        }
+        assert_eq!(map.len(), STREAMS_KEPT);
+        assert!(!map.contains_key("soonest"));
+    }
+
+    #[tokio::test]
+    async fn visitors_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("tayama-visitors-{}", std::process::id()));
+        let path = dir.join("visitors.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let first = Session::new();
+        first.keep_in(path.clone());
+        assert_eq!(first.visitor(Guest::Visionos), None);
+        first.adopt(Guest::Visionos, "vision".to_owned());
+        first.adopt(Guest::IosProducer, "producer".to_owned());
+
+        let second = Session::new();
+        second.keep_in(path.clone());
+        assert_eq!(second.visitor(Guest::Visionos).as_deref(), Some("vision"));
+        assert_eq!(
+            second.visitor(Guest::IosProducer).as_deref(),
+            Some("producer")
+        );
+        // One that is dropped stays dropped.
+        second.clear_visitor(Guest::Visionos);
+
+        let third = Session::new();
+        third.keep_in(path.clone());
+        assert_eq!(third.visitor(Guest::Visionos), None);
+        assert_eq!(
+            third.visitor(Guest::IosProducer).as_deref(),
+            Some("producer")
+        );
+
+        // A damaged file is no reason not to start.
+        std::fs::write(&path, "not json").unwrap();
+        let fourth = Session::new();
+        fourth.keep_in(path);
+        assert_eq!(fourth.visitor(Guest::IosProducer), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_bot_check_is_remembered_until_a_stream_comes_through() {
+        let session = Session::new();
+        let start = Instant::now();
+        let calls = Calls::default();
+        let refused = |_: Guest, _: Option<&str>| {
+            json!({ "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "reason": "Sign in to confirm you’re not a bot",
+            } })
+        };
+
+        // A video that is simply gone says nothing about the bot.
+        let gone = run(&session, start, &calls, |_, _| {
+            refusal_response("UNPLAYABLE", None)
+        })
+        .await;
+        assert!(gone.is_err());
+        assert!(!session.recently_refused(start));
+
+        assert!(run(&session, start, &calls, refused).await.is_err());
+        assert!(session.recently_refused(start));
+        assert!(!session.recently_refused(start + REFUSAL_MEMORY));
+
+        run(&session, start, &calls, |_, _| audio_response("u"))
+            .await
+            .expect("resolved");
+        assert!(!session.recently_refused(start));
     }
 }

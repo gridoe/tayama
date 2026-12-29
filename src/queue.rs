@@ -3,7 +3,9 @@
 //! video resolved on the fly and re-served through the range proxy.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
@@ -222,7 +224,7 @@ async fn start_if_idle(guild_id: GuildId) {
     if *state_for(guild_id).preparing.lock().await {
         return;
     }
-    ensure_playing(Arc::clone(songbird), guild_id).await;
+    start_now(Arc::clone(songbird), guild_id).await;
 }
 
 /// How many played tracks the history keeps: enough for `/back`, and the same
@@ -268,21 +270,51 @@ pub async fn info_for(video_id: &str) -> ytmusic::TrackInfo {
     info
 }
 
-/// Look up the cover of whatever plays next, in the background.
-async fn prefetch_next_cover(guild_id: GuildId) {
-    let next = {
-        let state = state_for(guild_id);
-        let queue = state.queue.lock().await;
-        queue
-            .front()
-            .and_then(|track| track.source.video_id().map(str::to_owned))
+/// The video at the front of the queue, if that is what is there.
+async fn next_video(state: &GuildState) -> Option<String> {
+    let queue = state.queue.lock().await;
+    queue
+        .front()
+        .and_then(|track| track.source.video_id().map(str::to_owned))
+}
+
+/// Look up the cover of whatever plays next, in the background, and its stream
+/// too while another track is on air.
+async fn prefetch_next(guild_id: GuildId) {
+    let state = state_for(guild_id);
+    let Some(video_id) = next_video(&state).await else {
+        return;
     };
-    if let Some(video_id) = next
-        && !INFO.contains_key(&video_id)
-    {
+    if !INFO.contains_key(&video_id) {
+        let video_id = video_id.clone();
         tokio::spawn(async move {
             info_for(&video_id).await;
         });
+    }
+    // With nothing on air the track is about to be resolved anyway.
+    if state.current.lock().await.is_some() {
+        tokio::spawn(prefetch_stream(state, video_id));
+    }
+}
+
+/// How long a track has to stay next before its stream is asked for, so that
+/// skipping through a queue does not send a request for every track passed.
+const PREFETCH_SETTLE: Duration = Duration::from_secs(5);
+
+/// Resolve the next track's stream ahead of time: it then starts without a
+/// wait, and a refusal is met while there is still music playing.
+async fn prefetch_stream(state: Arc<GuildState>, video_id: String) {
+    tokio::time::sleep(PREFETCH_SETTLE).await;
+    if next_video(&state).await.as_deref() != Some(&video_id)
+        || resolve::is_cached(&video_id)
+        || resolve::recently_refused()
+    {
+        return;
+    }
+    match resolve::resolve_cached(&video_id).await {
+        Ok(_) => debug!(%video_id, "prefetched the next stream"),
+        // Not the end of it: the track is tried again when its turn comes.
+        Err(err) => debug!(%video_id, error = %format!("{err:#}"), "could not prefetch"),
     }
 }
 
@@ -464,6 +496,8 @@ pub struct Snapshot {
     pub active: bool,
     /// The next track is named but its stream is still being prepared.
     pub preparing: bool,
+    /// YouTube's bot check refused the next track, which is tried again soon.
+    pub retrying: bool,
     pub position: Duration,
     pub paused: bool,
     pub looping: bool,
@@ -493,6 +527,40 @@ pub struct GuildState {
     /// Set by `/stop` so autoplay cannot resurrect a session the user ended.
     pub stop_requested: Mutex<bool>,
     pub proxy: Mutex<Option<proxy::Proxy>>,
+    /// Waiting out YouTube's bot check. Locked after `play_token`, never before.
+    retry: Mutex<Retry>,
+}
+
+/// How long to wait before a track the bot check refused is tried again. The
+/// check often lets go within minutes, while asking more often prolongs it.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(30),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+];
+
+#[derive(Debug, Default)]
+struct Retry {
+    /// Refusals in a row, as an index into [`RETRY_DELAYS`].
+    attempt: usize,
+    /// The timer that is running. One whose number is no longer here does
+    /// nothing when it fires.
+    waiting: Option<u64>,
+}
+
+impl Retry {
+    /// Count a refusal: the next wait and the number of its timer, or `None`
+    /// once every wait has been used up.
+    fn next(&mut self) -> Option<(Duration, u64)> {
+        let Some(delay) = RETRY_DELAYS.get(self.attempt) else {
+            *self = Self::default();
+            return None;
+        };
+        self.attempt += 1;
+        let ticket = next_id();
+        self.waiting = Some(ticket);
+        Some((*delay, ticket))
+    }
 }
 
 impl Default for GuildState {
@@ -509,6 +577,7 @@ impl Default for GuildState {
             play_token: Mutex::new(0),
             stop_requested: Mutex::new(false),
             proxy: Mutex::new(None),
+            retry: Mutex::new(Retry::default()),
         }
     }
 }
@@ -543,7 +612,7 @@ pub async fn enqueue(guild_id: GuildId, track: Queued) {
     };
     // The track that plays next: have its cover ready before it starts.
     if first {
-        prefetch_next_cover(guild_id).await;
+        prefetch_next(guild_id).await;
     }
 }
 
@@ -558,7 +627,7 @@ pub async fn enqueue_front(guild_id: GuildId, tracks: Vec<Queued>) {
         queue.push_front(track);
     }
     drop(queue);
-    prefetch_next_cover(guild_id).await;
+    prefetch_next(guild_id).await;
 }
 
 fn position_error(len: usize) -> String {
@@ -646,6 +715,7 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
     let state = state_for(guild_id);
     let current = state.current_track.lock().await.clone();
     let preparing = *state.preparing.lock().await;
+    let retrying = state.retry.lock().await.waiting.is_some();
     let (queue, queue_len) = {
         let queue = state.queue.lock().await;
         (
@@ -694,6 +764,7 @@ pub async fn snapshot(guild_id: GuildId) -> Snapshot {
         current,
         active,
         preparing,
+        retrying,
         position,
         paused,
         looping,
@@ -830,11 +901,13 @@ pub async fn clear_stop(guild_id: GuildId) {
     *state_for(guild_id).stop_requested.lock().await = false;
 }
 
-/// Ask any in-flight track preparation to stand down; returns the new token.
+/// Ask any in-flight track preparation to stand down, and any that waits for
+/// YouTube to let the bot back in; returns the new token.
 pub async fn bump_play_token(guild_id: GuildId) -> u64 {
     let state = state_for(guild_id);
     let mut token = state.play_token.lock().await;
     *token += 1;
+    *state.retry.lock().await = Retry::default();
     *token
 }
 
@@ -1200,15 +1273,127 @@ async fn build_input(guild_id: GuildId, track: &Queued) -> anyhow::Result<Prepar
     }
 }
 
-/// Start the next track, unless something is already playing. Callers hold the
-/// guild's play lock, so the check and the start are one atomic step.
+/// Start the next track, unless something is already playing or the queue is
+/// waiting out YouTube's bot check: then the new track waits with it, instead of
+/// every request sending YouTube another round. The play lock makes the check
+/// and the start one atomic step.
 pub async fn ensure_playing(songbird: Arc<Songbird>, guild_id: GuildId) {
+    remember_songbird(&songbird);
+    let state = state_for(guild_id);
+    let _lock = state.play_lock.lock().await;
+    if state.current.lock().await.is_none() && !held_back(&state).await {
+        play_next(songbird, guild_id).await;
+    }
+}
+
+/// [`ensure_playing`] for someone who asked for a track to start now: it is
+/// tried even while the queue waits out a bot check.
+pub async fn start_now(songbird: Arc<Songbird>, guild_id: GuildId) {
     remember_songbird(&songbird);
     let state = state_for(guild_id);
     let _lock = state.play_lock.lock().await;
     if state.current.lock().await.is_none() {
         play_next(songbird, guild_id).await;
     }
+}
+
+/// Whether the next track has to wait for the retry that is already coming. A
+/// file, a direct link or a stream found earlier needs nothing from YouTube's
+/// player, and once any track has come through there is nothing to wait for.
+async fn held_back(state: &GuildState) -> bool {
+    if state.retry.lock().await.waiting.is_none() || !resolve::recently_refused() {
+        return false;
+    }
+    next_video(state)
+        .await
+        .is_some_and(|video_id| !resolve::is_cached(&video_id))
+}
+
+/// Start the queue again when it stands still with tracks in it, after a bot
+/// check or too many failures. `None` when there is nothing to start; otherwise
+/// whether a track is on air now.
+pub async fn restart(guild_id: GuildId) -> Option<bool> {
+    let state = state_for(guild_id);
+    if state.queue.lock().await.is_empty() || state.current.lock().await.is_some() {
+        return None;
+    }
+    start_if_idle(guild_id).await;
+    Some(state.current.lock().await.is_some())
+}
+
+/// Drop the track a queue that stands still is stuck on, and carry on with the
+/// one behind it. `None` when the queue is empty, or a track is being started.
+pub async fn skip_stalled(guild_id: GuildId) -> Option<Queued> {
+    let state = state_for(guild_id);
+    let skipped = {
+        let _lock = state.play_lock.try_lock().ok()?;
+        if state.current.lock().await.is_some() {
+            return None;
+        }
+        state.queue.lock().await.pop_front()?
+    };
+    if let Some(songbird) = SONGBIRD.get()
+        && !state.queue.lock().await.is_empty()
+    {
+        ensure_playing(Arc::clone(songbird), guild_id).await;
+    }
+    Some(skipped)
+}
+
+/// Put a track the bot check refused back at the front, and say how long to
+/// wait before trying it again. `None` when every wait has been used up. A stop
+/// that came in the meantime wins: the track is dropped with the queue.
+async fn put_back(state: &GuildState, track: Queued, token: u64) -> Option<(Duration, u64)> {
+    // Held throughout: `/stop` bumps the token before it clears the queue, so
+    // the track either never goes back or is cleared with the rest.
+    let current = state.play_token.lock().await;
+    if *current != token {
+        return None;
+    }
+    state.queue.lock().await.push_front(track);
+    state.retry.lock().await.next()
+}
+
+/// Try the queue again after `delay`, unless something else started it, stopped
+/// it or emptied it first.
+///
+/// Boxed because it is spawned by [`play_next`], which it calls in turn.
+fn retry_later(
+    songbird: Arc<Songbird>,
+    guild_id: GuildId,
+    state: Arc<GuildState>,
+    delay: Duration,
+    ticket: u64,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        tokio::time::sleep(delay).await;
+        {
+            let _lock = state.play_lock.lock().await;
+            if !retry_is_due(&state, guild_id, ticket).await {
+                return;
+            }
+            info!(%guild_id, "trying the queue again after a bot check");
+            play_next(songbird, guild_id).await;
+        }
+        panel::refresh_now(guild_id).await;
+    })
+}
+
+/// Whether the retry timer `ticket` still has something to do. A queue emptied
+/// in the meantime is left alone, so autoplay does not fill it again.
+async fn retry_is_due(state: &Arc<GuildState>, guild_id: GuildId, ticket: u64) -> bool {
+    let known = QUEUES
+        .get(&guild_id)
+        .is_some_and(|entry| Arc::ptr_eq(entry.value(), state));
+    let mut retry = state.retry.lock().await;
+    if !known || retry.waiting != Some(ticket) {
+        return false;
+    }
+    if state.queue.lock().await.is_empty() || state.current.lock().await.is_some() {
+        *retry = Retry::default();
+        return false;
+    }
+    true
 }
 
 /// Stop advancing if this many queued tracks fail in a row, so an outage or
@@ -1222,6 +1407,8 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
     // Remember which "run" this is; a stop bumps the token and makes this run
     // drop whatever it had already begun preparing.
     let token = *state.play_token.lock().await;
+    // This run is the retry, or comes before it: the timer has nothing left to do.
+    state.retry.lock().await.waiting = None;
     let mut skipped = 0usize;
 
     loop {
@@ -1346,31 +1533,37 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                 });
                 *state.last_info.lock().await = None;
                 *state.preparing.lock().await = false;
+                *state.retry.lock().await = Retry::default();
                 // Replacing the slot drops the previous proxy, closing its listener.
                 *state.proxy.lock().await = prepared.proxy;
                 info!(%guild_id, source = ?track.source, title = %prepared.title, "now playing");
-                prefetch_next_cover(guild_id).await;
+                prefetch_next(guild_id).await;
                 return;
             }
             Err(err) => {
-                warn!(
-                    %guild_id,
-                    source = ?track.source,
-                    error = %format!("{err:#}"),
-                    "skipping unplayable track"
-                );
+                let error = format!("{err:#}");
                 let reason =
                     resolve::refusal(&err).unwrap_or_else(|| "it couldn't be loaded".to_owned());
+                // Nothing is wrong with this track, and the next one would be
+                // refused as well: keep it, and wait.
                 if resolve::is_bot_refusal(&err) {
+                    warn!(%guild_id, source = ?track.source, %error, "YouTube's bot check refused a track");
+                    let retry = put_back(&state, track, token).await;
                     *state.current.lock().await = None;
                     *state.current_track.lock().await = None;
                     *state.preparing.lock().await = false;
                     *state.last_info.lock().await = None;
                     *state.proxy.lock().await = None;
-                    panel::flash(guild_id, reason);
-                    warn!(%guild_id, "stopping playback advancement: YouTube bot check");
+                    if let Some((delay, ticket)) = retry {
+                        info!(%guild_id, seconds = delay.as_secs(), "keeping the queue; trying again later");
+                        tokio::spawn(retry_later(songbird, guild_id, state, delay, ticket));
+                    } else if *state.play_token.lock().await == token {
+                        warn!(%guild_id, "still refused after every retry; waiting for someone to press play");
+                        panel::flash(guild_id, format!("{reason} · press play to try again"));
+                    }
                     return;
                 }
+                warn!(%guild_id, source = ?track.source, %error, "skipping unplayable track");
                 skipped += 1;
                 if skipped >= MAX_CONSECUTIVE_SKIPS {
                     *state.current.lock().await = None;
@@ -1421,9 +1614,9 @@ mod tests {
     use serenity::all::GuildId;
 
     use super::{
-        DIRECT_HTTP, Queued, Source, UrlRefusal, enqueue, enqueue_front, forget, format_clock,
-        is_public_ip, move_to, parse_clock, playlist_id, remove_range, screen_url, skip_to,
-        state_for, youtube_id,
+        DIRECT_HTTP, Queued, RETRY_DELAYS, Retry, Source, UrlRefusal, enqueue, enqueue_front,
+        forget, format_clock, is_public_ip, move_to, parse_clock, playlist_id, put_back,
+        remove_range, retry_is_due, screen_url, skip_to, state_for, youtube_id,
     };
 
     fn queued(title: &str) -> Queued {
@@ -1738,6 +1931,88 @@ mod tests {
 
         assert!(!*state.preparing.lock().await);
         assert!(state.last_info.lock().await.is_none());
+        forget(guild);
+    }
+
+    #[test]
+    fn retries_wait_longer_each_time_and_then_stop() {
+        let mut retry = Retry::default();
+        let mut tickets = Vec::new();
+        for delay in RETRY_DELAYS {
+            let (wait, ticket) = retry.next().expect("another try");
+            assert_eq!(wait, delay);
+            assert_eq!(retry.waiting, Some(ticket));
+            assert!(!tickets.contains(&ticket));
+            tickets.push(ticket);
+        }
+        assert!(retry.next().is_none());
+        assert_eq!(retry.waiting, None);
+        // Someone who presses play after that gets the short wait again.
+        assert_eq!(retry.next().map(|(wait, _)| wait), Some(RETRY_DELAYS[0]));
+    }
+
+    #[tokio::test]
+    async fn a_refused_track_goes_back_to_the_front() {
+        let guild = GuildId::new(9120);
+        let state = state_for(guild);
+        enqueue(guild, queued("b")).await;
+
+        let (_, ticket) = put_back(&state, queued("a"), 0).await.expect("a retry");
+        assert_eq!(titles(guild).await, ["a", "b"]);
+        assert!(super::snapshot(guild).await.retrying);
+        assert!(retry_is_due(&state, guild, ticket).await);
+        // A timer from an earlier wait does nothing.
+        assert!(!retry_is_due(&state, guild, ticket + 1).await);
+        assert!(super::snapshot(guild).await.retrying);
+        forget(guild);
+        // Nor does one for a server the bot has left.
+        assert!(!retry_is_due(&state, guild, ticket).await);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_wait_and_drops_the_refused_track() {
+        let guild = GuildId::new(9121);
+        let state = state_for(guild);
+        let (_, ticket) = put_back(&state, queued("a"), 0).await.expect("a retry");
+        super::bump_play_token(guild).await;
+        assert!(!super::snapshot(guild).await.retrying);
+        assert!(!retry_is_due(&state, guild, ticket).await);
+
+        // The stop came while the track was still being asked for.
+        super::clear(guild).await;
+        assert!(put_back(&state, queued("a"), 0).await.is_none());
+        assert!(titles(guild).await.is_empty());
+        assert!(!super::snapshot(guild).await.retrying);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn a_retry_leaves_an_emptied_queue_alone() {
+        let guild = GuildId::new(9122);
+        let state = state_for(guild);
+        let (_, ticket) = put_back(&state, queued("a"), 0).await.expect("a retry");
+        super::clear(guild).await;
+        assert!(!retry_is_due(&state, guild, ticket).await);
+        assert!(!super::snapshot(guild).await.retrying);
+        forget(guild);
+    }
+
+    #[tokio::test]
+    async fn skipping_a_queue_that_stands_still_drops_its_first_track() {
+        let guild = GuildId::new(9123);
+        let state = state_for(guild);
+        assert!(super::skip_stalled(guild).await.is_none());
+        enqueue_front(guild, vec![queued("a"), queued("b")]).await;
+
+        // A track that is being started is not one the queue is stuck on.
+        let starting = state.play_lock.lock().await;
+        assert!(super::skip_stalled(guild).await.is_none());
+        drop(starting);
+
+        let skipped = super::skip_stalled(guild).await.expect("skipped");
+        assert_eq!(skipped.title, "a");
+        assert_eq!(titles(guild).await, ["b"]);
         forget(guild);
     }
 

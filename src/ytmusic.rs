@@ -211,6 +211,8 @@ pub struct TrackInfo {
     /// The artist as the app credits it ("Light"), where the player names
     /// the uploading channel ("Light - Topic").
     pub artist: Option<String>,
+    /// The title as the app shows it.
+    pub title: Option<String>,
 }
 
 pub async fn track_info(video_id: &str) -> Result<TrackInfo> {
@@ -231,13 +233,16 @@ fn info_in(response: &Value, video_id: &str) -> TrackInfo {
     else {
         return TrackInfo::default();
     };
+    let text = |field: &str| {
+        row.get(field)
+            .and_then(runs_text)
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
     TrackInfo {
         cover: cover_of(row),
-        artist: row
-            .get("shortBylineText")
-            .and_then(runs_text)
-            .map(|artist| artist.trim().to_owned())
-            .filter(|artist| !artist.is_empty()),
+        artist: text("shortBylineText"),
+        title: text("title"),
     }
 }
 
@@ -583,6 +588,7 @@ mod tests {
                     { "url": "https://lh3.googleusercontent.com/other=w900-h900-l90-rj", "width": 900 }
                 ] } } },
             { "playlistPanelVideoRenderer": { "videoId": "song",
+                "title": { "runs": [{ "text": "Baba Yaga" }] },
                 "shortBylineText": { "runs": [{ "text": "Light" }] },
                 "thumbnail": { "thumbnails": [
                     { "url": "https://lh3.googleusercontent.com/a=w60-h60-l90-rj", "width": 60 },
@@ -600,6 +606,7 @@ mod tests {
             Some("https://lh3.googleusercontent.com/a=w544-h544-l90-rj")
         );
         assert_eq!(song.artist.as_deref(), Some("Light"));
+        assert_eq!(song.title.as_deref(), Some("Baba Yaga"));
         let video = super::info_in(&response, "video");
         assert_eq!(video.cover, None, "a still is not album art");
         assert_eq!(video.artist.as_deref(), Some("Rick Astley"));

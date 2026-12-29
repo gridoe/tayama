@@ -336,6 +336,11 @@ In a server with `/setup`:
       track:` with YouTube's reason.
 - [ ] A queued track that cannot be played is skipped, and the panel says
       `Skipped <title> · <reason>`.
+- [ ] A track refused by YouTube's bot check stays first in the queue, the panel
+      says `Waiting for YouTube`, and the log shows it tried again after 30
+      seconds. `/skip` drops it, `/resume` tries at once, `/stop` ends the wait.
+- [ ] After a restart, `visitors.json` is in the data folder once a track has
+      played after a refusal.
 
 - [ ] No voice channel: `/join`, `/play`, `/next`, `/stay`, `/playlist play`
       explain what is missing.

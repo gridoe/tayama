@@ -1,0 +1,5 @@
+# These run on Linux, or are sent there by scripts/deploy.sh from Windows too.
+*.sh text eol=lf
+*.service text eol=lf
+compose.yaml text eol=lf
+Dockerfile* text eol=lf

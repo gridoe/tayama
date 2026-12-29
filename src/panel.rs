@@ -182,6 +182,8 @@ struct View {
     loading: bool,
     position: Duration,
     paused: bool,
+    /// The next track was refused by YouTube's bot check, and a retry is coming.
+    retrying: bool,
     looping: bool,
     autoplay: bool,
     queue: Vec<Queued>,
@@ -1131,6 +1133,8 @@ fn start_ticker() {
 
 async fn view(guild_id: GuildId) -> View {
     let snapshot = queue::snapshot(guild_id).await;
+    // Tracks queued, but none on air or on its way: play starts them.
+    let stalled = snapshot.current.is_none() && !snapshot.active && !snapshot.preparing;
 
     // Between a skip and the next stream becoming ready the current track is
     // gone but the queue already knows what comes next: show that immediately.
@@ -1164,7 +1168,8 @@ async fn view(guild_id: GuildId) -> View {
         position: Duration::from_secs(
             snapshot.position.as_secs() / POSITION_QUANTUM * POSITION_QUANTUM,
         ),
-        paused: snapshot.paused,
+        paused: snapshot.paused || (stalled && snapshot.queue_len > 0),
+        retrying: snapshot.retrying,
         looping: snapshot.looping,
         autoplay: snapshot.autoplay,
         queue: snapshot.queue,
@@ -1189,6 +1194,9 @@ fn json_key<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
+/// Shown for as long as a retry is coming, unlike a flash.
+const RETRYING: &str = "YouTube is refusing the bot right now · trying again soon";
+
 fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
     // One accent, for playing. Paused and idle are the same quiet grey: a
     // dimmed state, not a second colour.
@@ -1201,7 +1209,11 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
 
     match &view.current {
         Some(current) => {
-            let state = if view.loading {
+            let state = if view.retrying {
+                "Waiting for YouTube"
+            } else if view.loading && view.paused {
+                "Stopped"
+            } else if view.loading {
                 "Loading"
             } else if view.paused {
                 "Paused"
@@ -1245,6 +1257,8 @@ fn render(view: &View, kind: Kind) -> (CreateEmbed, Vec<CreateActionRow>) {
     // the card. Modes are not repeated there: their buttons light up.
     if let Some(flash) = &view.flash {
         embed = embed.footer(CreateEmbedFooter::new(flash.text.clone()));
+    } else if view.retrying {
+        embed = embed.footer(CreateEmbedFooter::new(RETRYING));
     }
 
     (embed, components(view))
@@ -1501,10 +1515,9 @@ async fn execute(guild_id: GuildId, action: Action) -> Result<String, String> {
         },
         Action::Toggle => {
             let snapshot = queue::snapshot(guild_id).await;
-            if snapshot.current.is_none() {
-                return Err("Nothing is playing.".to_owned());
-            }
-            if snapshot.paused {
+            // With nothing on air the button is play, for a queue that stands
+            // still.
+            if snapshot.paused || snapshot.current.is_none() {
                 actions::resume(guild_id)
                     .await
                     .map(|_| "Resumed".to_owned())
@@ -1600,6 +1613,7 @@ mod tests {
             loading: false,
             position: Duration::from_secs(80),
             paused,
+            retrying: false,
             looping: false,
             autoplay: false,
             queue: Vec::new(),
@@ -1923,6 +1937,27 @@ mod tests {
         assert_eq!(menu["options"][0]["label"], "1. Next");
         assert_eq!(menu["options"][0]["value"], ids.0.to_string());
         assert_eq!(menu["options"][1]["value"], ids.1.to_string());
+    }
+
+    #[test]
+    fn a_refused_track_says_it_is_being_waited_for() {
+        let mut view = sample(Some(current(Some("dQw4w9WgXcQ"))), true);
+        view.loading = true;
+        view.retrying = true;
+        let embed = embed_json(&view);
+        assert_eq!(embed["author"]["name"], "Waiting for YouTube");
+        assert_eq!(embed["footer"]["text"], super::RETRYING);
+
+        // An answer to a button press still gets its moment.
+        view.flash = Some(super::Flash {
+            text: "Skipped".to_owned(),
+            until: Instant::now() + Duration::from_secs(5),
+        });
+        assert_eq!(embed_json(&view)["footer"]["text"], "Skipped");
+
+        // Once the retries are used up, only play is left.
+        view.retrying = false;
+        assert_eq!(embed_json(&view)["author"]["name"], "Stopped");
     }
 
     #[test]

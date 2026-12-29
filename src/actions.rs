@@ -250,14 +250,28 @@ async fn resolve_video(video_id: &str) -> Result<ResolvedSource, String> {
     // videos the player refuses before they reach the queue.
     // The music app's artist credit is asked for alongside; the player only
     // knows the uploading channel ("Light - Topic").
-    let (resolved, info) = tokio::join!(resolve::resolve(video_id), queue::info_for(video_id));
-    let resolved = resolved.map_err(|err| match resolve::refusal(&err) {
-        Some(reason) => format!("Can't play that track: {reason}."),
-        None => failure("play that track", err),
-    })?;
-    // The queue plays it a moment from now: keep the stream it just got, so
-    // one pasted link does not ask the player twice.
-    resolve::remember(video_id, &resolved);
+    // The stream is kept: the queue plays it a moment from now.
+    let (resolved, info) =
+        tokio::join!(resolve::resolve_cached(video_id), queue::info_for(video_id));
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
+        // The bot check is about the bot, not the video: queue it, and it plays
+        // once YouTube lets go. Without a title there is nothing to queue it as.
+        Err(err) if resolve::is_bot_refusal(&err) && info.title.is_some() => {
+            return Ok(ResolvedSource {
+                source: queue::Source::Youtube(video_id.to_owned()),
+                title: info.title.unwrap_or_default(),
+                artist: info.artist,
+                duration: None,
+            });
+        }
+        Err(err) => {
+            return Err(match resolve::refusal(&err) {
+                Some(reason) => format!("Can't play that track: {reason}."),
+                None => failure("play that track", err),
+            });
+        }
+    };
     Ok(ResolvedSource {
         source: queue::Source::Youtube(video_id.to_owned()),
         title: resolved.title,
@@ -585,7 +599,12 @@ pub async fn skip(guild_id: GuildId) -> Result<String, String> {
             }
             Ok("Skipped".to_owned())
         }
-        None => Err("Nothing is playing.".to_owned()),
+        // Nothing on air but tracks queued: YouTube is refusing the next one,
+        // so that is the one to skip.
+        None => match queue::skip_stalled(guild_id).await {
+            Some(_) => Ok("Skipped".to_owned()),
+            None => Err("Nothing is playing.".to_owned()),
+        },
     }
 }
 
@@ -606,7 +625,7 @@ pub async fn skip_to(
             }
         }
         // Nothing is on air: start the track we just moved to the front.
-        None => queue::ensure_playing(Arc::clone(songbird), guild_id).await,
+        None => queue::start_now(Arc::clone(songbird), guild_id).await,
     }
     Ok(format!("Skipping to · {}", track.title))
 }
@@ -711,7 +730,12 @@ pub async fn resume(guild_id: GuildId) -> Result<String, String> {
             .play()
             .map(|()| "Resumed.".to_owned())
             .map_err(|err| err.to_string()),
-        None => Err("Nothing is playing.".to_owned()),
+        // Nothing to resume, but a queue that stands still can be started.
+        None => match queue::restart(guild_id).await {
+            Some(true) => Ok("Resumed.".to_owned()),
+            Some(false) => Err("Couldn't start the next track.".to_owned()),
+            None => Err("Nothing is playing.".to_owned()),
+        },
     }
 }
 

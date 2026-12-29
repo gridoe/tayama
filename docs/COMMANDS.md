@@ -22,7 +22,7 @@ Answers are private, except in a server without a panel channel: there `/play`, 
 | `/next source:` | The same as `/play`, but puts it ahead of everything already queued. |
 | `/search query:` | Shows the top ten results in a menu. Picking one queues it. |
 | `/pause` | Pauses the current track. **DJ** |
-| `/resume` | Carries on from where it paused. **DJ** |
+| `/resume` | Carries on from where it paused, or starts a queue that has stopped because YouTube refused a track. **DJ** |
 | `/skip` | Skips to the next track. **DJ** |
 | `/back` | Plays the previous track again. **DJ** |
 | `/stop` | Stops playback and clears the queue. Autoplay does not start afterwards. **DJ** |

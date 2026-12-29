@@ -139,7 +139,7 @@ Everything is set through environment variables, in `.env` when using Docker.
 | `TAYAMA_DATA_DIR` | Where settings, playlists and uploads are kept. `/data` in Docker, `/opt/tayama/data` otherwise |
 | `RUST_LOG` | How much the log says. `info` by default |
 
-The data folder holds `settings.json`, `playlists.json` and `attachments/`, where uploads wait to be played. Uploads are deleted after six hours, or once they pass 100 MB in total.
+The data folder holds `settings.json`, `playlists.json`, `visitors.json` (the anonymous visitor ids YouTube gave the bot) and `attachments/`, where uploads wait to be played. Uploads are deleted after six hours, or once they pass 100 MB in total.
 
 The bot only talks to Discord, to YouTube and YouTube Music, to Spotify when given a Spotify link, and to the site a direct audio link points at.
 
@@ -154,6 +154,7 @@ tayama is before 1.0 and changes whenever the bot needs something.
 | Windows, macOS | Not tried |
 
 - YouTube changes its private API without warning. When it does, playback or search can break until `src/resolve.rs` or `src/ytmusic.rs` is updated.
+- YouTube sometimes takes the bot's address for a robot and refuses every track. The bot then keeps the queue and tries again after 30 seconds, 2 minutes and 5 minutes; after that, press play or use `/resume`.
 - The panel is an embed with buttons. Discord's newer message layouts aren't in a released serenity yet.
 - One panel channel per server.
 - While a live stream waits for new audio, the panel and its buttons don't respond. The bot checks after 10 seconds whether the broadcast has ended, and moves on if it has.

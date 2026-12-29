@@ -8,6 +8,14 @@ A track is turned into a direct stream URL by `src/resolve.rs`. YouTube throttle
 
 The audio is Opus in WebM, which symphonia unpacks and songbird sends to Discord as it is, without decoding it. That is why a normal track costs so little CPU.
 
+Resolved streams are kept until shortly before their URL expires, about six hours, and the next track's is asked for five seconds into the current one. Every `player` request counts towards YouTube's bot check, so a track that is named, played and repeated should cost one.
+
+## The bot check
+
+YouTube sometimes answers every request from an address with "Sign in to confirm you're not a bot". It often lets go within minutes, and asking more often prolongs it. `src/queue.rs` therefore puts the refused track back at the front and tries again after 30 seconds, 2 minutes and 5 minutes. Meanwhile new requests join the queue without setting off another round, unless what plays next needs nothing from the player; nothing is prefetched; and play, `/skipto` and a jump still try at once. After the last wait the queue stays as it is until someone presses play.
+
+A refusal comes with a visitor id, and asking again with it often works. The one that worked last is kept per client, in `visitors.json`, so a restart doesn't begin as a stranger.
+
 ## Live streams
 
 The usual client refuses live streams, so `src/resolve.rs` asks YouTube's iOS client instead. It serves a live stream as 5-second MP4 segments. `src/live.rs` fetches a few of them ahead and joins them into one fragmented MP4: the first segment's header, then the audio of every segment. songbird reads that straight from memory, without the proxy.
@@ -30,7 +38,7 @@ A request joins the requester's channel when songbird has no live call for the s
 | `src/resolve.rs`, `src/proxy.rs`, `src/live.rs` | Finding the stream, the range proxy, live streams |
 | `src/ytmusic.rs` | Search, related tracks and playlists |
 | `src/spotify.rs` | Spotify links, through Spotify's public embed page |
-| `src/settings.rs`, `src/playlists.rs` | The two JSON files, read once and kept in memory |
+| `src/settings.rs`, `src/playlists.rs` | Their two JSON files, read once and kept in memory |
 | `src/help.rs` | `/commands`, which sends `docs/COMMANDS.md` as direct messages |
 | `src/permissions.rs`, `src/voice.rs`, `src/attachments.rs`, `src/stats.rs` | Roles, leaving empty channels, uploads, memory and CPU logging |
 

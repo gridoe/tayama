@@ -123,7 +123,7 @@ impl std::error::Error for Abandoned {}
 impl Proxy {
     pub async fn start(upstream: Upstream, video_id: Option<String>) -> Result<Self> {
         let resolver: Resolver =
-            Arc::new(|video_id| Box::pin(async move { resolve::resolve(&video_id).await }));
+            Arc::new(|video_id| Box::pin(async move { resolve::resolve_again(&video_id).await }));
         Self::start_with(upstream, video_id, resolver).await
     }
 
