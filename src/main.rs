@@ -703,12 +703,18 @@ fn attachment_title(filename: &str) -> String {
 }
 
 async fn register_commands(ctx: &Context, guild_id: GuildId) {
+    // Claim the guild before the HTTP call so concurrent `ready` and
+    // `guild_create` events don't double-register and trip Discord's 60 s
+    // per-guild command rate limit.
+    if REGISTERED.insert(guild_id, ()).is_some() {
+        return;
+    }
     match guild_id.set_commands(&ctx.http, commands()).await {
-        Ok(cmds) => {
-            REGISTERED.insert(guild_id, ());
-            info!(%guild_id, count = cmds.len(), "registered guild commands");
+        Ok(cmds) => info!(%guild_id, count = cmds.len(), "registered guild commands"),
+        Err(err) => {
+            REGISTERED.remove(&guild_id);
+            error!(%guild_id, error = %err, "guild command registration failed");
         }
-        Err(err) => error!(%guild_id, error = %err, "guild command registration failed"),
     }
 }
 

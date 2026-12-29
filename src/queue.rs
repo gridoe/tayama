@@ -1211,6 +1211,10 @@ pub async fn ensure_playing(songbird: Arc<Songbird>, guild_id: GuildId) {
     }
 }
 
+/// Stop advancing if this many queued tracks fail in a row, so an outage or
+/// bot check never burns through the whole queue and triggers autoplay storms.
+const MAX_CONSECUTIVE_SKIPS: usize = 3;
+
 /// Plays the next queued track, skipping any that cannot be prepared.
 pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
     remember_songbird(&songbird);
@@ -1218,12 +1222,16 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
     // Remember which "run" this is; a stop bumps the token and makes this run
     // drop whatever it had already begun preparing.
     let token = *state.play_token.lock().await;
+    let mut skipped = 0usize;
 
     loop {
         let next = state.queue.lock().await.pop_front();
         let Some(track) = next else {
             let stopped = *state.stop_requested.lock().await;
-            if !stopped && settings::autoplay(guild_id).await {
+            // Never trigger autoplay after failed tracks: when YouTube is
+            // refusing playback, refilling 25 related tracks only starts an
+            // infinite skip storm and worsens the rate limit.
+            if !stopped && skipped == 0 && settings::autoplay(guild_id).await {
                 let added = refill_from_radio(guild_id).await;
                 if added > 0 {
                     info!(%guild_id, added, "autoplay queued related tracks");
@@ -1345,10 +1353,39 @@ pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
                 return;
             }
             Err(err) => {
-                warn!(%guild_id, source = ?track.source, error = %err, "skipping unplayable track");
-                // Say why on the panel, so a track does not just vanish.
+                warn!(
+                    %guild_id,
+                    source = ?track.source,
+                    error = %format!("{err:#}"),
+                    "skipping unplayable track"
+                );
                 let reason =
                     resolve::refusal(&err).unwrap_or_else(|| "it couldn't be loaded".to_owned());
+                if resolve::is_bot_refusal(&err) {
+                    *state.current.lock().await = None;
+                    *state.current_track.lock().await = None;
+                    *state.preparing.lock().await = false;
+                    *state.last_info.lock().await = None;
+                    *state.proxy.lock().await = None;
+                    panel::flash(guild_id, reason);
+                    warn!(%guild_id, "stopping playback advancement: YouTube bot check");
+                    return;
+                }
+                skipped += 1;
+                if skipped >= MAX_CONSECUTIVE_SKIPS {
+                    *state.current.lock().await = None;
+                    *state.current_track.lock().await = None;
+                    *state.preparing.lock().await = false;
+                    *state.last_info.lock().await = None;
+                    *state.proxy.lock().await = None;
+                    panel::flash(
+                        guild_id,
+                        format!("Stopped · {skipped} tracks in a row couldn't be played"),
+                    );
+                    warn!(%guild_id, skipped, "stopping playback after consecutive failures");
+                    return;
+                }
+                // Say why on the panel, so a track does not just vanish.
                 panel::flash(guild_id, format!("Skipped {} · {reason}", track.title));
             }
         }

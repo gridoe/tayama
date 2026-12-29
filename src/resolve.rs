@@ -132,6 +132,15 @@ impl std::fmt::Display for NoAudioStream {
 
 impl std::error::Error for NoAudioStream {}
 
+/// Whether YouTube refused the request with its bot-check gate (`LOGIN_REQUIRED`
+/// / "Sign in to confirm you're not a bot"). Retrying dozens of queued tracks
+/// right away only worsens the IP flag, so callers stop advancing on this.
+pub fn is_bot_refusal(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Refused>().is_some_and(|refused| {
+        refused.status == "LOGIN_REQUIRED" && refused.reason.contains("not a bot")
+    })
+}
+
 /// The refusal's reason in words a listener understands, if the error is one.
 pub fn refusal(err: &anyhow::Error) -> Option<String> {
     let refused = err.downcast_ref::<Refused>()?;
@@ -194,29 +203,49 @@ impl Guest {
     }
 }
 
-/// The visitor adopted across requests, and when VISIONOS may be tried again.
+/// The visitor adopted across requests (per guest client), and when VISIONOS
+/// may be tried again.
 struct Session {
-    visitor: Mutex<Option<String>>,
+    visionos_visitor: Mutex<Option<String>>,
+    producer_visitor: Mutex<Option<String>>,
     visionos_until: Mutex<Option<Instant>>,
 }
 
 impl Session {
     const fn new() -> Self {
         Self {
-            visitor: Mutex::new(None),
+            visionos_visitor: Mutex::new(None),
+            producer_visitor: Mutex::new(None),
             visionos_until: Mutex::new(None),
         }
     }
 
-    fn visitor(&self) -> Option<String> {
-        self.visitor
+    fn slot(&self, guest: Guest) -> &Mutex<Option<String>> {
+        match guest {
+            Guest::Visionos => &self.visionos_visitor,
+            Guest::IosProducer => &self.producer_visitor,
+        }
+    }
+
+    fn visitor(&self, guest: Guest) -> Option<String> {
+        self.slot(guest)
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn adopt(&self, visitor: String) {
-        *self.visitor.lock().unwrap_or_else(PoisonError::into_inner) = Some(visitor);
+    fn adopt(&self, guest: Guest, visitor: String) {
+        *self
+            .slot(guest)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(visitor);
+    }
+
+    fn clear_visitor(&self, guest: Guest) {
+        *self
+            .slot(guest)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn cooling(&self, now: Instant) -> bool {
@@ -231,7 +260,7 @@ impl Session {
             .visionos_until
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(now + VISIONOS_COOLDOWN);
-        *self.visitor.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.clear_visitor(Guest::Visionos);
     }
 }
 
@@ -254,7 +283,11 @@ pub async fn resolve(video_id: &str) -> Result<Resolved> {
 }
 
 fn wants_live_check(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<Refused>().is_some() || err.downcast_ref::<NoAudioStream>().is_some()
+    // Live streams return UNPLAYABLE or no direct audio stream to VISIONOS,
+    // never LOGIN_REQUIRED; skip the extra iOS player hit on login/bot gates.
+    err.downcast_ref::<Refused>()
+        .is_some_and(|refused| refused.status != "LOGIN_REQUIRED")
+        || err.downcast_ref::<NoAudioStream>().is_some()
 }
 
 /// [`resolve`], but a stream resolved a moment ago for the same video (to name
@@ -364,7 +397,9 @@ where
     // client's error is the most telling.
     let at = errors
         .iter()
-        .position(wants_live_check)
+        .position(|err| {
+            err.downcast_ref::<Refused>().is_some() || err.downcast_ref::<NoAudioStream>().is_some()
+        })
         .unwrap_or_default()
         .min(errors.len().saturating_sub(1));
     Err(errors.swap_remove(at))
@@ -373,7 +408,8 @@ where
 /// One guest client's try, with the visitor handling: send the adopted visitor,
 /// and on `LOGIN_REQUIRED` retry once as the visitor the refusal hands out,
 /// adopting it only when that works, so an age gate cannot replace a visitor
-/// that was fine.
+/// that was fine. If a bot check still refuses after retrying, drop the burned
+/// visitor so later requests start fresh.
 async fn attempt<F, Fut>(
     session: &Session,
     guest: Guest,
@@ -384,7 +420,7 @@ where
     F: Fn(Guest, Option<String>) -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
-    let visitor = session.visitor();
+    let visitor = session.visitor(guest);
     let mut response = fetch(guest, visitor.clone()).await?;
 
     if playability(&response) == "LOGIN_REQUIRED"
@@ -396,7 +432,7 @@ where
     {
         let retry = fetch(guest, Some(issued.clone())).await?;
         if playability(&retry) == "OK" {
-            session.adopt(issued);
+            session.adopt(guest, issued);
         }
         response = retry;
     }
@@ -409,6 +445,9 @@ where
         .pointer("/playabilityStatus/reason")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if status == "LOGIN_REQUIRED" && reason.contains("not a bot") {
+        session.clear_visitor(guest);
+    }
     Err(Refused {
         video_id: video_id.to_owned(),
         status: status.to_owned(),
@@ -859,8 +898,9 @@ mod tests {
 
     use super::{
         Guest, IOS_PRODUCER_USER_AGENT, Identity, RECENT_TTL, Refused, Resolved, Session,
-        USER_AGENT, failover_url, mirror_candidates, mirror_url, mn_mirrors, pick, player_body,
-        refusal, remember_at, request_headers, resolve_recorded_via, take_at, wants_live_check,
+        USER_AGENT, failover_url, is_bot_refusal, mirror_candidates, mirror_url, mn_mirrors, pick,
+        player_body, refusal, remember_at, request_headers, resolve_recorded_via, take_at,
+        wants_live_check,
     };
 
     #[test]
@@ -1071,10 +1111,10 @@ mod tests {
     async fn a_cutoff_sends_the_next_resolves_straight_to_the_producer() {
         let session = Session::new();
         let start = Instant::now();
-        session.adopt("old-visitor".to_owned());
+        session.adopt(Guest::Visionos, "old-visitor".to_owned());
         session.note_cutoff(start);
         // The visitor VISIONOS was using goes with it.
-        assert_eq!(session.visitor(), None);
+        assert_eq!(session.visitor(Guest::Visionos), None);
 
         let calls = Calls::default();
         let resolved = run(
@@ -1130,7 +1170,8 @@ mod tests {
         .await
         .expect("resolved");
         assert!(resolved.is_visionos);
-        assert_eq!(session.visitor().as_deref(), Some("fresh"));
+        assert_eq!(session.visitor(Guest::Visionos).as_deref(), Some("fresh"));
+        assert_eq!(session.visitor(Guest::IosProducer), None);
         assert_eq!(calls.lock().unwrap().len(), 2);
 
         // From then on every request carries it.
@@ -1142,7 +1183,7 @@ mod tests {
 
         // An age gate that stays closed must not replace a visitor that works.
         let other = Session::new();
-        other.adopt("good".to_owned());
+        other.adopt(Guest::Visionos, "good".to_owned());
         let calls = Calls::default();
         let err = run(&other, Instant::now(), &calls, |_, _| {
             refusal_response("LOGIN_REQUIRED", Some("gated"))
@@ -1151,7 +1192,27 @@ mod tests {
         .err()
         .expect("refused");
         assert!(refusal(&err).is_some());
-        assert_eq!(other.visitor().as_deref(), Some("good"));
+        assert!(!is_bot_refusal(&err));
+        assert_eq!(other.visitor(Guest::Visionos).as_deref(), Some("good"));
+
+        // A bot-check refusal clears the burned visitor so later calls start fresh.
+        let burned = Session::new();
+        burned.adopt(Guest::Visionos, "stale".to_owned());
+        let calls = Calls::default();
+        let err = run(&burned, Instant::now(), &calls, |_, _| {
+            json!({
+                "playabilityStatus": {
+                    "status": "LOGIN_REQUIRED",
+                    "reason": "Sign in to confirm you’re not a bot",
+                },
+                "responseContext": { "visitorData": "fresh" },
+            })
+        })
+        .await
+        .err()
+        .expect("refused");
+        assert!(is_bot_refusal(&err));
+        assert_eq!(burned.visitor(Guest::Visionos), None);
     }
 
     #[tokio::test]
@@ -1179,6 +1240,16 @@ mod tests {
         .into();
         assert!(wants_live_check(&refused));
         assert!(wants_live_check(&refused.context("resolve id")));
+
+        // Login/bot gates never mean a live stream; skip the extra iOS call.
+        let login: anyhow::Error = Refused {
+            video_id: "id".to_owned(),
+            status: "LOGIN_REQUIRED".to_owned(),
+            reason: "Sign in to confirm you're not a bot".to_owned(),
+        }
+        .into();
+        assert!(!wants_live_check(&login));
+        assert!(is_bot_refusal(&login));
 
         let missing = pick(
             &json!({ "streamingData": { "adaptiveFormats": [] } }),
