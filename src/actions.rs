@@ -255,6 +255,9 @@ async fn resolve_video(video_id: &str) -> Result<ResolvedSource, String> {
         Some(reason) => format!("Can't play that track: {reason}."),
         None => failure("play that track", err),
     })?;
+    // The queue plays it a moment from now: keep the stream it just got, so
+    // one pasted link does not ask the player twice.
+    resolve::remember(video_id, &resolved);
     Ok(ResolvedSource {
         source: queue::Source::Youtube(video_id.to_owned()),
         title: resolved.title,
@@ -263,6 +266,43 @@ async fn resolve_video(video_id: &str) -> Result<ResolvedSource, String> {
             .or_else(|| (!resolved.author.trim().is_empty()).then_some(resolved.author)),
         duration: resolved.duration,
     })
+}
+
+/// What a link to a private address is told.
+const PRIVATE_URL: &str = "That URL points to a private or local address.";
+
+/// A pasted audio link is fetched from the bot's own machine, so it must lead
+/// somewhere on the public internet: not to this host, the local network, or a
+/// cloud metadata service. Names are resolved here and every address checked;
+/// the audio client checks them again when it connects.
+async fn check_public_url(raw: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "That isn't a valid link.".to_owned())?;
+    let name = match queue::screen_url(&url) {
+        Ok(None) => return Ok(()),
+        Ok(Some(name)) => name,
+        Err(queue::UrlRefusal::NotWeb) => {
+            return Err("Only http and https links can be played.".to_owned());
+        }
+        Err(queue::UrlRefusal::Private) => return Err(PRIVATE_URL.to_owned()),
+    };
+
+    let port = url.port_or_known_default().unwrap_or(80);
+    let lookup = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((name.as_str(), port)),
+    );
+    let addrs: Vec<_> = match lookup.await {
+        Ok(Ok(addrs)) => addrs.collect(),
+        Ok(Err(err)) => return Err(failure("find that address", err)),
+        Err(_) => return Err("That address took too long to look up.".to_owned()),
+    };
+    if addrs.is_empty() {
+        return Err("Couldn't find that address.".to_owned());
+    }
+    if addrs.iter().any(|addr| !queue::is_public_ip(addr.ip())) {
+        return Err(PRIVATE_URL.to_owned());
+    }
+    Ok(())
 }
 
 async fn resolve_one(raw: &str) -> Result<ResolvedSource, String> {
@@ -275,6 +315,7 @@ async fn resolve_one(raw: &str) -> Result<ResolvedSource, String> {
         return Err("That YouTube link doesn't point at a video or a playlist.".to_owned());
     }
     if raw.starts_with("http://") || raw.starts_with("https://") {
+        check_public_url(raw).await?;
         return Ok(ResolvedSource {
             source: queue::Source::Url(raw.to_owned()),
             title: raw.to_owned(),
@@ -704,21 +745,51 @@ pub async fn now_playing(guild_id: GuildId) -> Result<String, String> {
     Ok(message)
 }
 
+/// Longest a title may be in the `/queue` text: eleven of them plus their
+/// numbers stay far from Discord's 2000 characters.
+const SUMMARY_TITLE: usize = 80;
+
+fn clip(title: &str) -> String {
+    let title = title.trim();
+    if title.chars().count() <= SUMMARY_TITLE {
+        return title.to_owned();
+    }
+    let kept: String = title.chars().take(SUMMARY_TITLE - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
 pub async fn queue_summary(guild_id: GuildId) -> String {
     let snapshot = queue::snapshot(guild_id).await;
-    let mut message = match &snapshot.current {
-        Some(current) => format!("Playing: {}", current.title),
+    let titles: Vec<&str> = snapshot
+        .queue
+        .iter()
+        .take(10)
+        .map(|item| item.title.as_str())
+        .collect();
+    summary_text(
+        snapshot
+            .current
+            .as_ref()
+            .map(|current| current.title.as_str()),
+        &titles,
+        snapshot.queue_len,
+    )
+}
+
+fn summary_text(current: Option<&str>, queued: &[&str], queue_len: usize) -> String {
+    let mut message = match current {
+        Some(title) => format!("Playing: {}", clip(title)),
         None => "Nothing is playing.".to_owned(),
     };
-    if snapshot.queue_len == 0 {
+    if queue_len == 0 {
         message.push_str("\nQueue is empty.");
         return message;
     }
-    for (index, item) in snapshot.queue.iter().take(10).enumerate() {
-        message.push_str(&format!("\n{}. {}", index + 1, item.title));
+    for (index, title) in queued.iter().take(10).enumerate() {
+        message.push_str(&format!("\n{}. {}", index + 1, clip(title)));
     }
-    if snapshot.queue_len > 10 {
-        message.push_str(&format!("\n…and {} more", snapshot.queue_len - 10));
+    if queue_len > 10 {
+        message.push_str(&format!("\n…and {} more", queue_len - 10));
     }
     message
 }
@@ -747,8 +818,85 @@ pub async fn clear(guild_id: GuildId) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{call_is_stale, seek_target};
+    use super::{PRIVATE_URL, call_is_stale, check_public_url, clip, seek_target, summary_text};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn links_to_private_places_are_refused_before_queueing() {
+        for raw in [
+            "http://127.0.0.1/a.mp3",
+            "http://localhost:8080/a.mp3",
+            "http://[::ffff:127.0.0.1]/a.mp3",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/a.mp3",
+            "http://192.168.1.10/a.mp3",
+            "http://172.16.0.1/a.mp3",
+            "http://100.64.0.1/a.mp3",
+            "http://[fd00::1]/a.mp3",
+            "http://[fe80::1]/a.mp3",
+            "http://nas.local/a.mp3",
+            "http://metadata.google.internal/",
+            "http://2130706433/",
+        ] {
+            assert_eq!(
+                check_public_url(raw).await,
+                Err(PRIVATE_URL.to_owned()),
+                "{raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn other_schemes_and_broken_links_are_refused() {
+        assert!(check_public_url("ftp://example.com/a.mp3").await.is_err());
+        assert!(check_public_url("http://").await.is_err());
+        assert!(check_public_url("http:///a.mp3").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_public_address_needs_no_lookup() {
+        assert_eq!(check_public_url("http://93.184.216.34/a.mp3").await, Ok(()));
+        assert_eq!(
+            check_public_url("https://[2606:4700:4700::1111]/a.mp3").await,
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn long_titles_are_cut_so_the_queue_always_fits_in_a_message() {
+        let long = "x".repeat(500);
+        let clipped = clip(&long);
+        assert_eq!(clipped.chars().count(), 80);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clip("Short"), "Short");
+        assert_eq!(clip(&"y".repeat(80)), "y".repeat(80));
+        // Wide characters count once each.
+        assert_eq!(clip(&"曲".repeat(200)).chars().count(), 80);
+
+        let titles = vec![long.as_str(); 10];
+        let message = summary_text(Some(&long), &titles, 4000);
+        assert!(
+            message.chars().count() < 2000,
+            "{}",
+            message.chars().count()
+        );
+        assert!(message.contains("…and 3990 more"));
+        assert!(message.starts_with("Playing: xxx"));
+        assert_eq!(message.lines().count(), 12);
+    }
+
+    #[test]
+    fn a_short_queue_reads_as_before() {
+        assert_eq!(
+            summary_text(Some("One"), &["Two", "Three"], 2),
+            "Playing: One\n1. Two\n2. Three"
+        );
+        assert_eq!(
+            summary_text(None, &[], 0),
+            "Nothing is playing.\nQueue is empty."
+        );
+    }
 
     #[test]
     fn a_call_discord_does_not_know_about_is_stale() {

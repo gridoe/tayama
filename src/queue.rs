@@ -3,8 +3,9 @@
 //! video resolved on the fly and re-served through the range proxy.
 
 use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -18,8 +19,9 @@ use tracing::{debug, info, warn};
 use crate::search::SongHit;
 use crate::{live, panel, proxy, resolve, settings, ytmusic};
 
-/// Shared HTTP client handed to songbird's HTTP source. It must be the same
-/// reqwest version songbird links against (0.12).
+/// Shared HTTP client handed to songbird's HTTP source for the local stream
+/// proxy (`127.0.0.1`). It must be the same reqwest version songbird links
+/// against (0.12).
 ///
 /// gzip is off: the feature is on crate-wide for the JSON APIs, and a server
 /// that compressed audio would have its `Content-Length` stripped, leaving the
@@ -30,6 +32,198 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .build()
         .expect("cannot build the audio HTTP client")
 });
+
+/// The client for direct links people paste. Unlike [`HTTP`] it refuses to
+/// reach private or local addresses, whether the link names one, redirects to
+/// one, or a host name resolves to one: a pasted URL must not turn the bot into
+/// a way to read things on its own network.
+static DIRECT_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_gzip()
+        .redirect(direct_redirects())
+        .dns_resolver(Arc::new(PublicOnly))
+        .build()
+        .expect("cannot build the direct audio HTTP client")
+});
+
+/// Redirects are followed only to places [`screen_url`] accepts, and not
+/// forever.
+fn direct_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("too many redirects")
+        } else if screen_url(attempt.url()).is_ok() {
+            attempt.follow()
+        } else {
+            attempt.error("redirected to a private or local address")
+        }
+    })
+}
+
+/// Resolves host names for [`DIRECT_HTTP`], and fails when any answer is not a
+/// public address. The check happens at connection time, so a name that
+/// changes its answer after it was vetted still cannot reach the network.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if addrs.is_empty() || addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+                let refusal = std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{host} is a private or local address"),
+                );
+                return Err(Box::new(refusal) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+/// Why a direct link cannot be played.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UrlRefusal {
+    /// Not `http` or `https`, or no host to connect to.
+    NotWeb,
+    /// A private, local or otherwise non-public address.
+    Private,
+}
+
+/// What can be told about a direct link without a lookup: `Ok(None)` for a
+/// public address, `Ok(Some(name))` for a name that still has to be resolved
+/// and checked, and an error for a link that can never be fetched.
+pub(crate) fn screen_url(url: &reqwest::Url) -> Result<Option<String>, UrlRefusal> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(UrlRefusal::NotWeb);
+    }
+    // `host_str` is the normalised host: dotted decimal for any spelling of an
+    // IPv4 address (`2130706433`, `0x7f.1`), and an IPv6 one in brackets.
+    let host = url.host_str().ok_or(UrlRefusal::NotWeb)?;
+    if host.is_empty() {
+        return Err(UrlRefusal::NotWeb);
+    }
+    let literal = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = literal.parse::<IpAddr>() {
+        return if is_public_ip(ip) {
+            Ok(None)
+        } else {
+            Err(UrlRefusal::Private)
+        };
+    }
+    if blocked_host(host) {
+        return Err(UrlRefusal::Private);
+    }
+    Ok(Some(host.to_owned()))
+}
+
+/// Host names that mean "this machine" or "this network" by their shape.
+fn blocked_host(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    // A name without a dot is a LAN host, found through a search domain.
+    if name.is_empty() || !name.contains('.') {
+        return true;
+    }
+    [
+        ".localhost",
+        ".local",
+        ".localdomain",
+        ".internal",
+        ".intranet",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".corp",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+}
+
+/// Whether a connection to `ip` stays on the public internet. This is
+/// `IpAddr::is_global`, which is not stable yet, plus the IPv6 forms that carry
+/// an IPv4 address inside.
+pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_public_v4(ip),
+        IpAddr::V6(ip) => is_public_v6(ip),
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || a == 0
+        // 100.64.0.0/10, carrier-grade NAT.
+        || (a == 100 && (b & 0b1100_0000) == 0b0100_0000)
+        // 192.0.0.0/24, IETF protocol assignments.
+        || (a == 192 && b == 0 && c == 0)
+        // 198.18.0.0/15, benchmarking.
+        || (a == 198 && (b & 0xfe) == 18)
+        // 240.0.0.0/4, reserved.
+        || a >= 240)
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    // `::ffff:127.0.0.1` and `::127.0.0.1` reach the IPv4 host.
+    if let Some(v4) = ip.to_ipv4() {
+        return is_public_v4(v4);
+    }
+    let segments = ip.segments();
+    // 64:ff9b::/96, NAT64: the last 32 bits are an IPv4 address.
+    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let [a, b] = segments[6].to_be_bytes();
+        let [c, d] = segments[7].to_be_bytes();
+        return is_public_v4(Ipv4Addr::new(a, b, c, d));
+    }
+    // 2002::/16, 6to4: bits 16..48 are an IPv4 address.
+    if segments[0] == 0x2002 {
+        let [a, b] = segments[1].to_be_bytes();
+        let [c, d] = segments[2].to_be_bytes();
+        return is_public_v4(Ipv4Addr::new(a, b, c, d));
+    }
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        // fc00::/7, unique local.
+        || (segments[0] & 0xfe00) == 0xfc00
+        // fe80::/10, link-local; fec0::/10, the old site-local.
+        || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] & 0xffc0) == 0xfec0
+        // 2001:db8::/32, documentation.
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        // 100::/64, discard-only.
+        || (segments[0] == 0x0100 && segments[1..4] == [0, 0, 0]))
+}
+
+/// The songbird behind every call, remembered so that a command that has to
+/// start playback (`/back`, a jump) can do it without being handed one.
+static SONGBIRD: OnceLock<Arc<Songbird>> = OnceLock::new();
+
+fn remember_songbird(songbird: &Arc<Songbird>) {
+    SONGBIRD.get_or_init(|| Arc::clone(songbird));
+}
+
+/// Start the queue if nothing is on air. Does nothing before the first track
+/// of the process, or while a track is still being prepared (that run will
+/// pick up what was queued).
+async fn start_if_idle(guild_id: GuildId) {
+    let Some(songbird) = SONGBIRD.get() else {
+        return;
+    };
+    if *state_for(guild_id).preparing.lock().await {
+        return;
+    }
+    ensure_playing(Arc::clone(songbird), guild_id).await;
+}
 
 /// How many played tracks the history keeps: enough for `/back`, and the same
 /// number the repeat guard autoplay applies can look back over.
@@ -784,11 +978,18 @@ pub async fn shuffle(guild_id: GuildId) -> usize {
 
 /// Put the previously played track back at the front and stop the current one.
 /// Returns its title, or `None` when there is no history to walk back to.
+///
+/// With nothing on air (the queue just ran dry) there is no current track to
+/// step back from: the last one played is the one that comes back, and it is
+/// started, since no track end is coming to start it.
 pub async fn back(guild_id: GuildId) -> Option<String> {
     let state = state_for(guild_id);
+    let on_air = current_handle(guild_id).await;
     let previous = {
         let mut history = state.history.lock().await;
-        if history.len() < 2 {
+        if on_air.is_none() {
+            history.pop()
+        } else if history.len() < 2 {
             None
         } else {
             history.pop(); // the track playing now
@@ -799,11 +1000,17 @@ pub async fn back(guild_id: GuildId) -> Option<String> {
     // Queue it before stopping, so the track-end handler cannot start the
     // old next track first.
     state.queue.lock().await.push_front(previous.clone());
-    if let Some(handle) = current_handle(guild_id).await {
-        let _ = handle.stop();
-    }
     // Name the previous track on the panel while its stream is prepared.
-    clear_current_track(guild_id).await;
+    match on_air {
+        Some(handle) => {
+            let _ = handle.stop();
+            clear_current_track(guild_id).await;
+        }
+        None => {
+            clear_current_track(guild_id).await;
+            start_if_idle(guild_id).await;
+        }
+    }
     Some(previous.title)
 }
 
@@ -841,10 +1048,17 @@ pub async fn jump(guild_id: GuildId, id: u64, skips: bool) -> Result<String, Str
 }
 
 async fn finish_jump(guild_id: GuildId, target: Queued) -> String {
-    if let Some(handle) = current_handle(guild_id).await {
-        let _ = handle.stop();
+    match current_handle(guild_id).await {
+        Some(handle) => {
+            let _ = handle.stop();
+            clear_current_track(guild_id).await;
+        }
+        // Nothing on air, so no track end will start the target.
+        None => {
+            clear_current_track(guild_id).await;
+            start_if_idle(guild_id).await;
+        }
     }
-    clear_current_track(guild_id).await;
     format!("Jumped to · {}", target.title)
 }
 
@@ -903,21 +1117,30 @@ async fn build_input(guild_id: GuildId, track: &Queued) -> anyhow::Result<Prepar
             proxy: None,
             live: false,
         }),
-        Source::Url(url) => Ok(Prepared {
-            input: Input::Lazy(Box::new(HttpRequest::new(HTTP.clone(), url.clone()))),
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            duration: track.duration,
-            wide: None,
-            cover: None,
-            proxy: None,
-            live: false,
-        }),
+        Source::Url(url) => {
+            // Checked again here: the queue can be filled from places that
+            // never went through `/play`'s check.
+            let allowed = reqwest::Url::parse(url)
+                .map(|parsed| screen_url(&parsed).is_ok())
+                .unwrap_or(false);
+            anyhow::ensure!(allowed, "{url} is not a public web address");
+            Ok(Prepared {
+                input: Input::Lazy(Box::new(HttpRequest::new(DIRECT_HTTP.clone(), url.clone()))),
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                duration: track.duration,
+                wide: None,
+                cover: None,
+                proxy: None,
+                live: false,
+            })
+        }
         Source::Youtube(video_id) => {
             // Usually prefetched; otherwise looked up alongside the stream, so
             // it costs no time. Without it the panel falls back to the video's
             // own thumbnail.
-            let (resolved, info) = tokio::join!(resolve::resolve(video_id), info_for(video_id));
+            let (resolved, info) =
+                tokio::join!(resolve::resolve_cached(video_id), info_for(video_id));
             let resolved = resolved.map_err(|err| err.context(format!("resolve {video_id}")))?;
             if resolved.live {
                 info!(%video_id, author = %resolved.author, "resolved live stream");
@@ -940,14 +1163,10 @@ async fn build_input(guild_id: GuildId, track: &Queued) -> anyhow::Result<Prepar
                     live: true,
                 });
             }
-            let stream = proxy::Proxy::start(
-                resolved.url.clone(),
-                resolved.mime.clone(),
-                resolved.length,
-                Some(video_id.clone()),
-            )
-            .await
-            .map_err(|err| err.context("stream proxy"))?;
+            let stream =
+                proxy::Proxy::start(proxy::Upstream::from(&resolved), Some(video_id.clone()))
+                    .await
+                    .map_err(|err| err.context("stream proxy"))?;
             info!(
                 %video_id,
                 bytes = stream.length(),
@@ -984,6 +1203,7 @@ async fn build_input(guild_id: GuildId, track: &Queued) -> anyhow::Result<Prepar
 /// Start the next track, unless something is already playing. Callers hold the
 /// guild's play lock, so the check and the start are one atomic step.
 pub async fn ensure_playing(songbird: Arc<Songbird>, guild_id: GuildId) {
+    remember_songbird(&songbird);
     let state = state_for(guild_id);
     let _lock = state.play_lock.lock().await;
     if state.current.lock().await.is_none() {
@@ -993,6 +1213,7 @@ pub async fn ensure_playing(songbird: Arc<Songbird>, guild_id: GuildId) {
 
 /// Plays the next queued track, skipping any that cannot be prepared.
 pub async fn play_next(songbird: Arc<Songbird>, guild_id: GuildId) {
+    remember_songbird(&songbird);
     let state = state_for(guild_id);
     // Remember which "run" this is; a stop bumps the token and makes this run
     // drop whatever it had already begun preparing.
@@ -1163,8 +1384,9 @@ mod tests {
     use serenity::all::GuildId;
 
     use super::{
-        Queued, Source, enqueue, enqueue_front, forget, format_clock, move_to, parse_clock,
-        playlist_id, remove_range, skip_to, state_for, youtube_id,
+        DIRECT_HTTP, Queued, Source, UrlRefusal, enqueue, enqueue_front, forget, format_clock,
+        is_public_ip, move_to, parse_clock, playlist_id, remove_range, screen_url, skip_to,
+        state_for, youtube_id,
     };
 
     fn queued(title: &str) -> Queued {
@@ -1480,5 +1702,169 @@ mod tests {
         assert!(!*state.preparing.lock().await);
         assert!(state.last_info.lock().await.is_none());
         forget(guild);
+    }
+
+    fn public(ip: &str) -> bool {
+        is_public_ip(ip.parse().expect("an address"))
+    }
+
+    #[test]
+    fn private_and_special_addresses_are_not_public() {
+        for ip in [
+            "127.0.0.1",
+            "127.8.8.8",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "169.254.0.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "0.0.0.0",
+            "0.1.2.3",
+            "255.255.255.255",
+            "224.0.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::",
+            "::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "2001:db8::1",
+            // IPv4 inside IPv6.
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+            "::ffff:192.168.0.1",
+            "::127.0.0.1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::1",
+        ] {
+            assert!(!public(ip), "{ip} must not be public");
+        }
+    }
+
+    #[test]
+    fn ordinary_addresses_are_public() {
+        for ip in [
+            "8.8.8.8",
+            "93.184.216.34",
+            "172.32.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "11.0.0.1",
+            "198.20.0.1",
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::200e",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+        ] {
+            assert!(public(ip), "{ip} must be public");
+        }
+    }
+
+    fn screened(raw: &str) -> Result<Option<String>, UrlRefusal> {
+        screen_url(&reqwest::Url::parse(raw).expect("a url"))
+    }
+
+    #[test]
+    fn links_to_this_machine_or_network_are_refused() {
+        for raw in [
+            "http://127.0.0.1/a.mp3",
+            "http://127.0.0.1:8080/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.1.2.3/",
+            "http://192.168.0.1/",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://0/",
+            "http://localhost/",
+            "http://LOCALHOST:3000/",
+            "http://localhost./",
+            "http://app.localhost/",
+            "http://printer.local/",
+            "http://metadata.google.internal/",
+            "http://router/",
+            "http://nas.lan/",
+        ] {
+            assert_eq!(screened(raw), Err(UrlRefusal::Private), "{raw}");
+        }
+    }
+
+    #[test]
+    fn only_web_links_with_a_host_are_accepted() {
+        assert_eq!(screened("ftp://example.com/a.mp3"), Err(UrlRefusal::NotWeb));
+        assert_eq!(screened("file:///etc/passwd"), Err(UrlRefusal::NotWeb));
+        assert_eq!(
+            screened("https://example.com/a.mp3"),
+            Ok(Some("example.com".to_owned()))
+        );
+        assert_eq!(screened("http://93.184.216.34/a.mp3"), Ok(None));
+        assert_eq!(screened("http://[2606:4700:4700::1111]/"), Ok(None));
+    }
+
+    /// A server that answers every request with `reply`, and counts them.
+    async fn answering(reply: String) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&hits);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 2048];
+                let _ = socket.read(&mut buffer).await;
+                let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (port, hits)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_private_address_is_not_followed() {
+        for target in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::ffff:127.0.0.1]:9/",
+            "http://localhost:9/",
+            "ftp://example.com/a.mp3",
+        ] {
+            let (port, hits) = answering(format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            let err = DIRECT_HTTP
+                .get(format!("http://127.0.0.1:{port}/"))
+                .send()
+                .await
+                .expect_err(target);
+            assert!(err.is_redirect(), "{target}: {err}");
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_resolves_to_this_machine_is_not_connected_to() {
+        let (port, hits) =
+            answering("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_owned()).await;
+        let result = DIRECT_HTTP
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await;
+        assert!(result.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

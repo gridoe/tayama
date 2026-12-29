@@ -36,8 +36,7 @@ async fn main() -> anyhow::Result<()> {
         started.elapsed()
     );
 
-    let proxy =
-        proxy::Proxy::start(resolved.url, resolved.mime, resolved.length, Some(video_id)).await?;
+    let proxy = proxy::Proxy::start(proxy::Upstream::from(&resolved), Some(video_id)).await?;
     println!("proxy listening on {}", proxy.url());
 
     // Ask for 64 KiB through the proxy, exactly the way a player would.
