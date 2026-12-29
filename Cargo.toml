@@ -1,6 +1,6 @@
 [package]
 name = "tayama"
-version = "26.11.3"
+version = "26.12.1"
 edition = "2024"
 rust-version = "1.89"
 description = "A small Discord music bot with its own channel"
