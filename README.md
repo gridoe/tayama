@@ -18,17 +18,17 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 
 ## Performance
 
-Measured on an Orange Pi 3 LTS (Cortex-A53, 2 GB of RAM), playing in one server:
+Measured on an Orange Pi 3 LTS (4× Cortex-A53 @ 1.8 GHz, 2 GB RAM), streaming YouTube Music to one server:
 
-| | Node.js + Lavalink | tayama |
-|---|---|---|
-| Memory, idle | 235 MB | 9–11 MB |
-| Memory, playing | not measured | ~15 MB |
-| CPU, playing | not measured | ~2.8% of one core |
-| Gap between tracks | not measured | 0.3–0.6 s |
-| Processes | 2 (Node.js, Java) | 1 |
+| Metric | tayama |
+|---|---|
+| Idle memory | **9–11 MB** *(replaced Node.js + Lavalink stack: 235 MB idle — over 20× more)* |
+| Playing memory | **~15 MB** |
+| Playing CPU | **~2.8%** of one Cortex-A53 core |
+| Track transition gap | **0.46–0.62 s** |
+| Runtime dependencies | **None** (single binary; no Lavalink, Java, Node.js, ffmpeg or yt-dlp) |
 
-That's over 20× less memory at idle. YouTube already serves Opus, which is what Discord plays, so tayama passes audio straight through without decoding it. Changing the volume, fades, live streams and non-Opus files do need decoding and use more CPU.
+YouTube already serves Opus, which is what Discord plays, so tayama passes audio straight through without decoding it. Changing the volume, fades, live streams and non-Opus files do need decoding and use more CPU.
 
 Docker and the systemd unit set `MALLOC_ARENA_MAX=2`; set it yourself to get close to these numbers with the standalone Linux binary. The full runs are in [docs/RESULTS.md](docs/RESULTS.md).
 
