@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/images/hero.webp" alt="tayama, a small Discord music bot with its own channel: the pinned control panel playing a track and showing the Up Next jump menu">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.webp">
+    <img src="docs/images/hero-light.webp" alt="tayama, a small Discord music bot with its own channel: the pinned control panel playing a track and showing the Up Next jump menu">
+  </picture>
 </p>
 
 <p align="center">
