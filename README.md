@@ -1,19 +1,15 @@
-<h1 align="center">tayama</h1>
-
-<p align="center">A small Discord music bot with its own channel.</p>
+<p align="center">
+  <img src="docs/images/hero.webp" alt="tayama, a small Discord music bot with its own channel: the pinned control panel playing a track and showing the Up Next jump menu">
+</p>
 
 <p align="center">
+  <a href="https://github.com/gridoe/tayama/releases/latest"><img src="https://img.shields.io/github/v/release/gridoe/tayama" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="Licence: GPL-3.0-or-later"></a>
   <a href="https://github.com/gridoe/tayama/actions/workflows/ci.yml"><img src="https://github.com/gridoe/tayama/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/runs%20on-Linux%20aarch64%20%7C%20x86__64-lightgrey" alt="Runs on: Linux aarch64 and x86_64">
 </p>
 
 tayama plays music in your Discord voice channels. You give it a song name or a link, and it plays it, with a control panel you can use from the chat.
-
-<p align="center">
-  <img src="docs/images/panel.png" height="480" alt="The panel playing a track: its title, artist and progress, the album cover, and two rows of buttons">
-  <img src="docs/images/up-next.png" height="480" alt="The panel with the next three tracks numbered, and the menu to jump to any of the queued tracks open">
-</p>
 
 I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where the old setup used 235 MB doing nothing. tayama is a single Rust program with nothing else to install, and it uses about 15 MB while playing.
 
