@@ -75,12 +75,13 @@ the result is not what the arrow says.
 - [ ] `/play <song name>` joins if needed, plays the best match, and shows a
       confirmation/flash.
 - [ ] `/play <YouTube video URL>` shows the title, artist and thumbnail.
-- [ ] `/play <YouTube playlist or album URL>` queues up to 50 tracks and says how
-      many it took / how many were left.
+- [ ] `/play <YouTube playlist or album URL>` queues up to the server limit (500
+      by default, adjustable via `/playlist limit`) and says how many it took /
+      how many were left.
 - [ ] `/play <watch?v=…&list=…>` starts at the video and continues down the list.
 - [ ] `/play <direct audio URL>` plays it.
 - [ ] `/next <song>` goes ahead of the queue and plays next.
-- [ ] `/next <playlist>` puts up to 50 tracks ahead of the queue.
+- [ ] `/next <playlist>` puts up to the server limit ahead of the queue.
 - [ ] `/pause` pauses and the panel switches to the paused state.
 - [ ] `/resume` resumes.
 - [ ] `/skip` starts the next track and the panel names it immediately.
@@ -184,15 +185,19 @@ panel):
 - [ ] `/playlist list` shows up to 25 playlists and "…and N more"; with no
       playlists it explains how to save one.
 - [ ] `/playlist delete name:test` deletes it; an unknown name errors.
-- [ ] The 200-track cap drops overflow instead of failing.
+- [ ] `/playlist limit` shows the current limit; `/playlist limit count:100`
+      changes it (DJ-restricted) and survives a restart.
+- [ ] The 500-track cap drops overflow instead of failing.
 - [ ] At most 50 playlists per guild; names are capped at 50 characters.
 - [ ] Playlists survive a bot restart.
 
 ## 8. Sources
 
 - [ ] Spotify **track** link queues the matched YouTube track.
-- [ ] Spotify **album** queues its tracks (up to 50).
-- [ ] Spotify **playlist** queues up to 50 and says how many were not found.
+- [ ] Spotify **album** queues its tracks (up to 100), starting playback right
+      away while matching the rest in the background.
+- [ ] Spotify **playlist** queues up to 100 and notes the 100-track cap when
+      Spotify's embed hits its ceiling.
 - [ ] `spotify:track:…` URIs and `/intl-xx/` links work.
 - [ ] A private/invalid Spotify or YouTube playlist gives an error.
 - [ ] YouTube Music album links work like playlists.

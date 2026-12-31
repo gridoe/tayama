@@ -73,7 +73,7 @@ cp .env.example .env
 
 On Windows, extract the `.zip`, copy `.env.example` to `.env`, paste your token, and run `tayama.exe`. tayama loads `.env` automatically and stores its data in `./data` by default.
 
-#### Build from source
+#### Development
 
 Clone the repository and run `docker build -t tayama . && TAYAMA_IMAGE=tayama docker compose up -d`, or `cargo build --release` with Rust 1.89 or newer, CMake and a C compiler. A small board doesn't have the memory to build it; `scripts/deploy.sh` builds on a PC and sends it over, as explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
 
@@ -154,13 +154,13 @@ The bot only talks to Discord, to YouTube and YouTube Music, to Spotify when giv
 
 ## Status
 
-tayama is before 1.0 and changes whenever the bot needs something.
+tayama is actively maintained and changes whenever the bot needs something.
 
 | Platform | State |
 |---|---|
 | Linux aarch64 (Orange Pi 3 LTS, Ubuntu 22.04) | Used every day, in Docker |
 | Linux x86_64 | Built and tested in CI; released as binary and Docker image |
-| macOS (Apple Silicon), Windows (x86_64) | Built in release workflow; lightly tested |
+| macOS (Apple Silicon), Windows (x86_64) | Built in release workflow; untested on hardware |
 
 - YouTube changes its private API without warning. When it does, playback or search can break until `src/resolve.rs` or `src/ytmusic.rs` is updated.
 - YouTube sometimes takes the bot's address for a robot and refuses every track. The bot then keeps the queue and tries again after 30 seconds, 2 minutes and 5 minutes; after that, press play or use `/resume`.
@@ -170,7 +170,7 @@ tayama is before 1.0 and changes whenever the bot needs something.
 
 [docs/CHECKLIST.md](docs/CHECKLIST.md) is a list of things to try in Discord after a deploy, and [docs/RESULTS.md](docs/RESULTS.md) has the measurements on the Pi.
 
-## Build from source
+## Development
 
 ```sh
 cargo build --release
