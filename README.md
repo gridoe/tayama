@@ -28,7 +28,7 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 > tayama is a personal bot. It is used every day on one Orange Pi 3 LTS in a handful of servers, and hasn't been tried much anywhere else.
 
 > [!IMPORTANT]
-> tayama doesn't use any official API to get its music. It talks to YouTube and YouTube Music through the private API their own apps use, and reads Spotify links from Spotify's public embed page. Playing YouTube this way is against YouTube's Terms of Service. tayama is meant for personal use in your own servers, at your own risk.
+> tayama is an independent, self-hosted project and is not affiliated with or endorsed by Discord, YouTube, or Spotify. It uses YouTube and YouTube Music's unofficial client endpoints and Spotify's public embed page rather than official APIs, which may violate their Terms of Service and can break or be rate-limited at any time. It is intended for personal, non-commercial use in your own servers, at your own risk — you are responsible for complying with applicable laws and service terms.
 
 ## Getting started
 
