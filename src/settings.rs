@@ -13,13 +13,17 @@ use serenity::all::{ChannelId, GuildId, MessageId, RoleId};
 use tokio::sync::Mutex;
 
 /// How many related tracks one autoplay refill queues unless a server chose.
-pub const AUTOPLAY_BATCH_DEFAULT: usize = 25;
+pub const AUTOPLAY_BATCH_DEFAULT: usize = 50;
 /// Most tracks one refill will queue.
 pub const AUTOPLAY_BATCH_MAX: usize = 50;
 /// How many recently played tracks autoplay avoids repeating by default.
 pub const AUTOPLAY_GUARD_DEFAULT: usize = 50;
 /// Most played tracks the repeat guard can remember; also the history's size.
 pub const AUTOPLAY_GUARD_MAX: usize = 100;
+/// How many tracks a pasted playlist link queues unless a server chose.
+pub const PLAYLIST_LIMIT_DEFAULT: usize = 500;
+/// Most tracks a pasted playlist link may queue.
+pub const PLAYLIST_LIMIT_MAX: usize = 2000;
 /// Longest fade in or out, in seconds.
 pub const FADE_MAX: u64 = 10;
 
@@ -67,6 +71,12 @@ pub struct GuildSettings {
         skip_serializing_if = "is_default_autoplay_guard"
     )]
     pub autoplay_guard: usize,
+    /// How many tracks a pasted playlist link queues at most.
+    #[serde(
+        default = "default_playlist_limit",
+        skip_serializing_if = "is_default_playlist_limit"
+    )]
+    pub playlist_limit: usize,
     /// Seconds each track fades in at its start and out before its end; 0,
     /// the default, plays tracks at full volume from the first frame.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -97,6 +107,7 @@ impl Default for GuildSettings {
             autoplay: false,
             autoplay_batch: AUTOPLAY_BATCH_DEFAULT,
             autoplay_guard: AUTOPLAY_GUARD_DEFAULT,
+            playlist_limit: PLAYLIST_LIMIT_DEFAULT,
             fade_seconds: 0,
             floating_channel: None,
             floating_message: None,
@@ -138,6 +149,14 @@ fn is_default_autoplay_guard(value: &usize) -> bool {
     *value == AUTOPLAY_GUARD_DEFAULT
 }
 
+fn default_playlist_limit() -> usize {
+    PLAYLIST_LIMIT_DEFAULT
+}
+
+fn is_default_playlist_limit(value: &usize) -> bool {
+    *value == PLAYLIST_LIMIT_DEFAULT
+}
+
 /// The parsed file, read once. One process is the only writer, so the cache
 /// cannot go stale except through [`forget_cache`] (tests).
 static STATE: LazyLock<Mutex<Option<Settings>>> = LazyLock::new(|| Mutex::new(None));
@@ -156,7 +175,9 @@ fn path() -> PathBuf {
 
 /// The folder everything the bot keeps lives in.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("TAYAMA_DATA_DIR").map_or_else(|| "/opt/tayama/data".into(), PathBuf::from)
+    std::env::var_os("TAYAMA_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("data"), PathBuf::from)
 }
 
 #[cfg(test)]
@@ -428,6 +449,31 @@ pub async fn set_autoplay_guard(guild_id: GuildId, window: usize) -> Result<()> 
         .entry(guild_id.get().to_string())
         .or_default();
     entry.autoplay_guard = window.min(AUTOPLAY_GUARD_MAX);
+    save(&settings)?;
+    *state = Some(settings);
+    Ok(())
+}
+
+/// How many tracks a pasted playlist link queues at most (500 unless changed).
+pub async fn playlist_limit(guild_id: GuildId) -> usize {
+    let mut state = STATE.lock().await;
+    let settings = state.get_or_insert_with(load);
+    settings
+        .guilds
+        .get(&guild_id.get().to_string())
+        .map_or(PLAYLIST_LIMIT_DEFAULT, |guild| {
+            guild.playlist_limit.clamp(1, PLAYLIST_LIMIT_MAX)
+        })
+}
+
+pub async fn set_playlist_limit(guild_id: GuildId, limit: usize) -> Result<()> {
+    let mut state = STATE.lock().await;
+    let mut settings = state.get_or_insert_with(load).clone();
+    let entry = settings
+        .guilds
+        .entry(guild_id.get().to_string())
+        .or_default();
+    entry.playlist_limit = limit.clamp(1, PLAYLIST_LIMIT_MAX);
     save(&settings)?;
     *state = Some(settings);
     Ok(())
@@ -741,6 +787,44 @@ mod tests {
         super::forget_cache().await;
         assert_eq!(super::autoplay_batch(guild).await, 1);
         assert_eq!(super::autoplay_guard(guild).await, 0);
+
+        super::set_test_path(None);
+        super::forget_cache().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn playlist_limit_defaults_clamps_and_survives_a_restart() {
+        use serenity::all::GuildId;
+
+        let _guard = TEST_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tayama-settings-playlist-limit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::set_test_path(Some(dir.join("settings.json")));
+        super::forget_cache().await;
+
+        let guild = GuildId::new(4747);
+        assert_eq!(
+            super::playlist_limit(guild).await,
+            super::PLAYLIST_LIMIT_DEFAULT
+        );
+        super::set_playlist_limit(guild, 150).await.expect("limit");
+        super::forget_cache().await;
+        assert_eq!(super::playlist_limit(guild).await, 150);
+        super::set_playlist_limit(guild, 99_999)
+            .await
+            .expect("clamp high");
+        assert_eq!(
+            super::playlist_limit(guild).await,
+            super::PLAYLIST_LIMIT_MAX
+        );
+        super::set_playlist_limit(guild, 0)
+            .await
+            .expect("clamp low");
+        assert_eq!(super::playlist_limit(guild).await, 1);
 
         super::set_test_path(None);
         super::forget_cache().await;

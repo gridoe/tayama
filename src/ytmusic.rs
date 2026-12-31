@@ -21,9 +21,12 @@ const CLIENT_ID: &str = "67";
 const CONSENT_COOKIE: &str = "SOCS=CAI";
 /// The songs-only filter the web client sends with a search.
 const SONGS_PARAMS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
-/// A playlist is fetched in one page; an enormous one must not hold a request
-/// open for minutes.
-const PLAYLIST_TIMEOUT: Duration = Duration::from_secs(25);
+/// A playlist can span several Innertube continuation pages; cap the whole
+/// fetch so an enormous collection cannot stall a request forever.
+const PLAYLIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Hard cap on continuation pages per playlist lookup, guarding against a
+/// broken continuation loop.
+const MAX_PLAYLIST_PAGES: usize = 25;
 
 #[derive(Clone, Debug)]
 pub struct SongHit {
@@ -40,6 +43,9 @@ pub struct Playlist {
     pub title: Option<String>,
     /// How many tracks the playlist claims to hold.
     pub total: Option<usize>,
+    /// More tracks existed beyond `limit` (either on this page or behind a
+    /// continuation token we stopped before fetching).
+    pub has_more: bool,
     pub songs: Vec<SongHit>,
 }
 
@@ -108,7 +114,9 @@ async fn call(endpoint: &str, mut body: Value) -> Result<Value> {
 }
 
 fn has_results(response: &Value) -> bool {
-    response.get("contents").is_some() || response.get("continuationContents").is_some()
+    response.get("contents").is_some()
+        || response.get("continuationContents").is_some()
+        || response.get("onResponseReceivedActions").is_some()
 }
 
 async fn post(endpoint: &str, body: &Value, visitor: Option<&str>) -> Result<Value> {
@@ -317,7 +325,9 @@ fn radio_hits(response: &Value, seed: &str, limit: usize) -> Vec<SongHit> {
         .collect()
 }
 
-/// Fetch the tracks of a playlist or album audio playlist.
+/// Fetch the tracks of a playlist or album audio playlist, following
+/// Innertube continuation pages until `limit` tracks are collected or the
+/// playlist ends.
 ///
 /// YouTube Music browses playlists under a `VL`-prefixed id; without it the
 /// endpoint answers with an error object.
@@ -327,8 +337,9 @@ pub async fn playlist(id: &str, limit: usize) -> Result<Playlist> {
     } else {
         format!("VL{id}")
     };
+    let deadline = tokio::time::Instant::now() + PLAYLIST_TIMEOUT;
     let body = json!({ "context": context(), "browseId": browse_id });
-    let response = tokio::time::timeout(PLAYLIST_TIMEOUT, call("browse", body))
+    let response = tokio::time::timeout_at(deadline, call("browse", body))
         .await
         .map_err(|_| anyhow::anyhow!("the playlist took too long to answer"))?
         .context("playlist lookup failed")?;
@@ -358,29 +369,145 @@ pub async fn playlist(id: &str, limit: usize) -> Result<Playlist> {
                 .and_then(track_total)
         });
 
-    let rows = playlist_rows(&response);
     let mut songs = Vec::new();
-    for row in rows {
-        let Some(song) = song_row(row) else {
-            continue;
-        };
-        if title.is_none()
-            && let Some(album) = flex(row, 2)
-            && !album.trim().is_empty()
-        {
-            title = Some(album.trim().to_owned());
-        }
-        songs.push(song);
+    let mut has_more = false;
+    let mut next_token =
+        collect_playlist_page(&response, limit, &mut title, &mut songs, &mut has_more);
+    let mut seen_tokens = std::collections::HashSet::new();
+
+    for _ in 1..MAX_PLAYLIST_PAGES {
         if songs.len() >= limit {
+            if next_token.is_some() {
+                has_more = true;
+            }
             break;
         }
+        let Some(token) = next_token.take() else {
+            break;
+        };
+        if !seen_tokens.insert(token.clone()) {
+            break;
+        }
+        let body = json!({ "context": context(), "continuation": token });
+        match tokio::time::timeout_at(deadline, call("browse", body)).await {
+            Ok(Ok(page)) => {
+                next_token =
+                    collect_continuation_page(&page, limit, &mut title, &mut songs, &mut has_more);
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    playlist_id = id,
+                    loaded = songs.len(),
+                    error = %err,
+                    "playlist continuation failed; returning tracks collected so far"
+                );
+                has_more = true;
+                break;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    playlist_id = id,
+                    loaded = songs.len(),
+                    "playlist continuation timed out; returning tracks collected so far"
+                );
+                has_more = true;
+                break;
+            }
+        }
+    }
+    if next_token.is_some() {
+        has_more = true;
     }
 
     Ok(Playlist {
         title,
         total,
+        has_more,
         songs,
     })
+}
+
+/// Drain rows from the first browse page and return its continuation token, if any.
+fn collect_playlist_page(
+    response: &Value,
+    limit: usize,
+    title: &mut Option<String>,
+    songs: &mut Vec<SongHit>,
+    has_more: &mut bool,
+) -> Option<String> {
+    let shelf = renderers(response, "musicPlaylistShelfRenderer")
+        .into_iter()
+        .next();
+    let rows = playlist_rows(response);
+    push_playlist_rows(rows, limit, title, songs, has_more);
+    shelf.and_then(continuation_token)
+}
+
+/// Drain rows from a continuation browse response and return the next token.
+fn collect_continuation_page(
+    response: &Value,
+    limit: usize,
+    title: &mut Option<String>,
+    songs: &mut Vec<SongHit>,
+    has_more: &mut bool,
+) -> Option<String> {
+    let container = response
+        .get("onResponseReceivedActions")
+        .or_else(|| response.get("continuationContents"))
+        .unwrap_or(response);
+    let rows = renderers(container, "musicResponsiveListItemRenderer");
+    push_playlist_rows(rows, limit, title, songs, has_more);
+    continuation_token(container)
+}
+
+fn push_playlist_rows(
+    rows: Vec<&Value>,
+    limit: usize,
+    title: &mut Option<String>,
+    songs: &mut Vec<SongHit>,
+    has_more: &mut bool,
+) {
+    for row in rows {
+        let Some(song) = song_row(row) else {
+            continue;
+        };
+        if songs.len() >= limit {
+            *has_more = true;
+            break;
+        }
+        if title.is_none()
+            && let Some(album) = flex(row, 2)
+            && !album.trim().is_empty()
+        {
+            *title = Some(album.trim().to_owned());
+        }
+        songs.push(song);
+    }
+}
+
+/// Extract the next playlist continuation token from a shelf or continuation
+/// response. Handles both modern `continuationItemRenderer` and legacy
+/// `nextContinuationData`.
+fn continuation_token(root: &Value) -> Option<String> {
+    for renderer in renderers(root, "continuationItemRenderer") {
+        if let Some(token) = renderer
+            .pointer("/continuationEndpoint/continuationCommand/token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+        {
+            return Some(token.to_owned());
+        }
+    }
+    for next in renderers(root, "nextContinuationData") {
+        if let Some(token) = next
+            .get("continuation")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+        {
+            return Some(token.to_owned());
+        }
+    }
+    None
 }
 
 /// The track rows of a browse response: the playlist shelf when there is one,
@@ -577,6 +704,74 @@ mod tests {
     fn track_total_ignores_thousands_separators() {
         assert_eq!(super::track_total("1,388 tracks"), Some(1388));
         assert_eq!(super::track_total("no count"), None);
+    }
+
+    #[test]
+    fn continuation_tokens_and_pages_are_collected() {
+        let page1 = serde_json::json!({
+            "contents": {
+                "musicPlaylistShelfRenderer": {
+                    "contents": [
+                        { "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "v1" },
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song 1" }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist 1 • 3:00" }] } } }
+                            ]
+                        } },
+                        { "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                                "continuationCommand": { "token": "tok-page-2" }
+                            }
+                        } }
+                    ]
+                }
+            }
+        });
+        let page2 = serde_json::json!({
+            "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [
+                        { "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "v2" },
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song 2" }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist 2 • 2:30" }] } } }
+                            ]
+                        } }
+                    ]
+                }
+            }]
+        });
+
+        assert!(super::has_results(&page2));
+        let mut title = None;
+        let mut songs = Vec::new();
+        let mut has_more = false;
+        let next = super::collect_playlist_page(&page1, 5, &mut title, &mut songs, &mut has_more);
+        assert_eq!(next.as_deref(), Some("tok-page-2"));
+        assert_eq!(songs.len(), 1);
+        assert!(!has_more);
+
+        let next2 =
+            super::collect_continuation_page(&page2, 5, &mut title, &mut songs, &mut has_more);
+        assert!(next2.is_none());
+        assert_eq!(songs.len(), 2);
+        assert_eq!(songs[1].video_id, "v2");
+        assert!(!has_more);
+
+        // Respecting a tighter limit sets `has_more`.
+        let mut capped_songs = Vec::new();
+        let mut capped_more = false;
+        let _ = super::collect_continuation_page(
+            &page2,
+            0,
+            &mut title,
+            &mut capped_songs,
+            &mut capped_more,
+        );
+        assert!(capped_songs.is_empty());
+        assert!(capped_more);
     }
 
     #[test]

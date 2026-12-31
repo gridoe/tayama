@@ -167,7 +167,11 @@ What changed:
 - The saving is real and large: **~215 MB** freed, which the Pi needs — it was
   running 545 MB into swap with the old stack.
 
-## Known gaps after M3
+## Historical gaps after M3 (since addressed)
+
+These were the open items right after the initial M3 prototype; search,
+proxy cleanup, URL re-resolution, permissions, multi-guild settings and
+Docker/systemd deployment have all been implemented since.
 
 | Gap | Impact |
 |---|---|

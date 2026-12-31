@@ -24,13 +24,18 @@ async fn main() -> anyhow::Result<()> {
     let raw = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "OLAK5uy_kNhM2yaBTOVwrcZJepB1C9P3-n5_Sfy5c".to_owned());
+    let limit: usize = std::env::args()
+        .nth(2)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(500);
     let id = playlist_id(&raw);
     let started = std::time::Instant::now();
-    let playlist = ytmusic::playlist(&id, 50).await?;
+    let playlist = ytmusic::playlist(&id, limit).await?;
     println!(
-        "{id}\n  title: {:?}\n  total: {:?}\n  songs: {}\n  took: {:?}",
+        "{id}\n  title: {:?}\n  total: {:?}\n  has_more: {}\n  songs: {}\n  took: {:?}",
         playlist.title,
         playlist.total,
+        playlist.has_more,
         playlist.songs.len(),
         started.elapsed()
     );

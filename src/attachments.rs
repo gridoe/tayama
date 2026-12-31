@@ -27,8 +27,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 
 fn dir() -> PathBuf {
-    let root = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
-    PathBuf::from(root).join("attachments")
+    crate::settings::data_dir().join("attachments")
 }
 
 /// Remove files left behind by a previous run: the queue is in memory, so any

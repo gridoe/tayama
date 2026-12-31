@@ -30,7 +30,7 @@ Answers are private, except in a server without a panel channel: there `/play`, 
 | `/loop` | Turns looping of the current track on or off. **DJ** |
 | `/volume percent:` | Sets the volume, 0 to 200. It stays set for the next tracks. **DJ** |
 
-A playlist or album link queues its first 50 tracks. A link to a video inside a playlist starts at that video and carries on down the list.
+A YouTube playlist or album link queues up to 500 tracks by default (`/playlist limit count:` adjusts that per server, up to 2,000). A link to a video inside a playlist starts at that video and carries on down the list. Spotify links load up to 100 tracks (Spotify's public embed limit) without an API key, starting playback on the first track while matching the rest in the background.
 
 ### The queue
 
@@ -45,11 +45,11 @@ A playlist or album link queues its first 50 tracks. A link to a video inside a 
 | `/shuffle` | Shuffles the queue. **DJ** |
 | `/jumpsongs [enabled:]` | Whether a jump from the panel's menu drops the tracks in between (on by default) or keeps them, like `/skipto`. Leave the option out to flip it. **DJ** |
 | `/fade seconds:` | Fades each track in over its first `seconds` and out over its last ones (0 to 10; 0, the default, turns fades off). Saved per server. Live streams only fade in, and a repeating track only fades in the first time. **DJ** |
-| `/autoplay [enabled:] [count:] [window:]` | When the queue runs out, carry on with related tracks, like the panel's Autoplay button. Saved per server. `count:` is how many tracks each refill queues, at most (1 to 50, 25 by default), and `window:` how many recently played ones it refuses to repeat (0 to 100, 50 by default; 0 allows repeats). With none of them, the command flips autoplay as before. **DJ** |
+| `/autoplay [enabled:] [count:] [window:]` | When the queue runs out, carry on with related tracks, like the panel's Autoplay button. Saved per server. `count:` is how many tracks each refill queues, at most (1 to 50, 50 by default), and `window:` how many recently played ones it refuses to repeat (0 to 100, 50 by default; 0 allows repeats). With none of them, the command flips autoplay as before. **DJ** |
 
 ### Saved playlists
 
-Saved per server, up to 200 tracks each, and kept across restarts.
+Saved per server, up to 500 tracks each, and kept across restarts.
 
 | Command | What it does |
 |---|---|
@@ -59,6 +59,7 @@ Saved per server, up to 200 tracks each, and kept across restarts.
 | `/playlist show name:` | Lists the first fifteen tracks of a playlist. |
 | `/playlist list` | Lists this server's saved playlists. |
 | `/playlist delete name:` | Deletes a saved playlist. |
+| `/playlist limit [count:]` | Shows or sets the maximum tracks queued from a playlist link (1 to 2,000; 500 by default; Spotify links load up to 100). Changing it needs **DJ**. |
 
 ### Voice
 

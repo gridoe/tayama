@@ -14,6 +14,9 @@ const EMBED: &str = "https://open.spotify.com/embed";
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Spotify's public embed page never lists more than 100 tracks for a
+/// playlist or album.
+pub const MAX_EMBED_TRACKS: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -41,6 +44,11 @@ pub struct SpotifyTrack {
 pub struct Collection {
     pub name: String,
     pub tracks: Vec<SpotifyTrack>,
+    /// True when Spotify's embed hit its own 100-track ceiling (so a longer
+    /// playlist was cut off by Spotify).
+    pub hit_embed_cap: bool,
+    /// True when the collection had more tracks in the embed than `limit`.
+    pub truncated_by_limit: bool,
 }
 
 /// Recognise `open.spotify.com/{track,album,playlist}/…`, `spotify:…` URIs and
@@ -158,8 +166,16 @@ fn parse_embed(html: &str, limit: usize) -> Result<Collection> {
     if tracks.is_empty() {
         bail!("that Spotify link has no tracks");
     }
+    let available = tracks.len();
+    let hit_embed_cap = available >= MAX_EMBED_TRACKS;
+    let truncated_by_limit = available > limit;
     tracks.truncate(limit);
-    Ok(Collection { name, tracks })
+    Ok(Collection {
+        name,
+        tracks,
+        hit_embed_cap,
+        truncated_by_limit,
+    })
 }
 
 /// Pull the JSON out of `<script id="__NEXT_DATA__" …>…</script>`.
@@ -261,8 +277,24 @@ mod tests {
                 ]
             }}}}}}"#,
         );
-        assert_eq!(parse_embed(&html, 1).expect("parses").tracks.len(), 1);
+        let truncated = parse_embed(&html, 1).expect("parses");
+        assert_eq!(truncated.tracks.len(), 1);
+        assert!(truncated.truncated_by_limit);
+        assert!(!truncated.hit_embed_cap);
         assert!(parse_embed("<html>nothing</html>", 50).is_err());
         assert!(parse_embed(&page(r#"{"props":{}}"#), 50).is_err());
+
+        // 100 tracks in the embed flags Spotify's 100-track ceiling.
+        let items: Vec<String> = (0..super::MAX_EMBED_TRACKS)
+            .map(|i| format!(r#"{{"entityType":"track","title":"Song {i}","subtitle":"Artist"}}"#))
+            .collect();
+        let big = page(&format!(
+            r#"{{"props":{{"pageProps":{{"state":{{"data":{{"entity":{{"type":"playlist","name":"Huge","trackList":[{}]}}}}}}}}}}}}"#,
+            items.join(",")
+        ));
+        let parsed = parse_embed(&big, 500).expect("big playlist parses");
+        assert_eq!(parsed.tracks.len(), super::MAX_EMBED_TRACKS);
+        assert!(parsed.hit_embed_cap);
+        assert!(!parsed.truncated_by_limit);
     }
 }

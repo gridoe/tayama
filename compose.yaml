@@ -1,9 +1,9 @@
 services:
   tayama:
-    # `docker compose pull` fetches the released image; `--build` builds it
-    # from this checkout instead. TAYAMA_IMAGE names another image.
+    # Pulls the released image automatically on `docker compose up -d`.
+    # To build from a local checkout instead:
+    #   docker build -t tayama . && TAYAMA_IMAGE=tayama docker compose up -d
     image: ${TAYAMA_IMAGE:-ghcr.io/gridoe/tayama:latest}
-    build: .
     env_file: .env
     # A named volume, so the bot's own user owns it. Settings and playlists
     # live here and survive rebuilds.

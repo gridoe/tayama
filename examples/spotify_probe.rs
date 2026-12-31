@@ -20,12 +20,13 @@ async fn main() -> anyhow::Result<()> {
     let (kind, id) =
         spotify::parse_link(&url).ok_or_else(|| anyhow::anyhow!("not a Spotify link"))?;
     let started = std::time::Instant::now();
-    let collection = spotify::fetch(kind, &id, 50).await?;
+    let collection = spotify::fetch(kind, &id, spotify::MAX_EMBED_TRACKS).await?;
     println!(
-        "{:?} · {} · {} tracks · {:?}",
+        "{:?} · {} · {} tracks (embed_cap={}) · {:?}",
         kind,
         collection.name,
         collection.tracks.len(),
+        collection.hit_embed_cap,
         started.elapsed()
     );
     let pairs: Vec<(String, String)> = collection

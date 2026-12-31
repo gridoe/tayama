@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 /// How many playlists one guild may keep.
 pub const MAX_PLAYLISTS: usize = 50;
 /// How many tracks one playlist may hold.
-pub const MAX_SAVED_TRACKS: usize = 200;
+pub const MAX_SAVED_TRACKS: usize = 500;
 /// Longest playlist name, in characters.
 pub const MAX_NAME_LEN: usize = 50;
 
@@ -77,8 +77,7 @@ fn path() -> PathBuf {
     if let Some(path) = TEST_PATH.lock().expect("test path").clone() {
         return path;
     }
-    let dir = std::env::var("TAYAMA_DATA_DIR").unwrap_or_else(|_| "/opt/tayama/data".to_owned());
-    PathBuf::from(dir).join("playlists.json")
+    crate::settings::data_dir().join("playlists.json")
 }
 
 #[cfg(test)]

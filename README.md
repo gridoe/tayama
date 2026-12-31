@@ -9,7 +9,7 @@
   <a href="https://github.com/gridoe/tayama/releases/latest"><img src="https://img.shields.io/github/v/release/gridoe/tayama" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue" alt="Licence: GPL-3.0-or-later"></a>
   <a href="https://github.com/gridoe/tayama/actions/workflows/ci.yml"><img src="https://github.com/gridoe/tayama/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/runs%20on-Linux%20aarch64%20%7C%20x86__64-lightgrey" alt="Runs on: Linux aarch64 and x86_64">
+  <img src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey" alt="Runs on: Linux, macOS, Windows">
 </p>
 
 tayama plays music in your Discord voice channels. You give it a song name or a link, and it plays it, with a control panel you can use from the chat.
@@ -34,9 +34,9 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 
 ### 1. Make a Discord bot
 
-1. Open the [Discord developer portal](https://discord.com/developers/applications), create an application, add a bot to it and copy the bot's token.
-2. On the Bot page, turn on **Message Content**. The panel needs it to read typed song names.
-3. Invite the bot to your server with this link, with your application ID (from General Information) in place of `YOUR_APP_ID`:
+1. Open the [Discord developer portal](https://discord.com/developers/applications), create an application, open the **Bot** page, click **Reset Token**, and copy the bot's token.
+2. On the same **Bot** page, turn on **Message Content Intent** under Privileged Gateway Intents and click **Save Changes**. The panel needs it to read typed song names.
+3. Invite the bot to your server with this link, replacing `YOUR_APP_ID` with your Application ID (from **General Information**):
 
    ```
    https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot+applications.commands&permissions=2251800085392400
@@ -46,27 +46,36 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 
 ### 2. Run it
 
-The easiest way is the ready-made Docker image, which runs on x86_64 and on ARM boards like a Raspberry Pi:
+#### Docker (recommended)
+
+Works on x86_64 servers/PCs and ARM64 boards like a Raspberry Pi or Orange Pi:
 
 ```sh
 mkdir tayama && cd tayama
 curl -fsSLO https://raw.githubusercontent.com/gridoe/tayama/master/compose.yaml
 curl -fsSL https://raw.githubusercontent.com/gridoe/tayama/master/.env.example -o .env
-# put your token in .env
-docker compose pull
+# paste your bot token into .env
 docker compose up -d
 ```
 
-`docker compose logs -f` shows the log, and the bot says `connected` once it is online. To update, run the last two commands again. Settings and playlists are kept in a Docker volume, so updating doesn't lose them.
+`docker compose logs -f` shows the log, and the bot says `connected` once it is online. To update later, run `docker compose pull && docker compose up -d`. Settings and playlists live in a Docker volume, so updating keeps them.
 
-If you'd rather not use Docker, each [release](https://github.com/gridoe/tayama/releases) has the program itself for x86_64 and aarch64 Linux:
+#### Standalone binary (Linux, macOS, Windows)
+
+Each [release](https://github.com/gridoe/tayama/releases) ships ready-to-run archives for Linux (`x86_64`, `aarch64`), macOS (Apple Silicon), and Windows (`x86_64`), with nothing else to install:
 
 ```sh
-tar -xzf tayama-*-linux.tar.gz && cd tayama-*-linux
-TAYAMA_TOKEN=your-token TAYAMA_DATA_DIR=./data ./tayama
+tar -xzf tayama-*.tar.gz && cd tayama-*
+cp .env.example .env
+# paste your bot token into .env
+./tayama
 ```
 
-To build it yourself, clone the repository and run `docker compose up -d --build`, or `cargo build --release` with Rust 1.89 or newer, CMake and a C compiler. A small board doesn't have the memory to build it; `scripts/deploy.sh` builds on a PC and sends it over, as explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
+On Windows, extract the `.zip`, copy `.env.example` to `.env`, paste your token, and run `tayama.exe`. tayama loads `.env` automatically and stores its data in `./data` by default.
+
+#### Build from source
+
+Clone the repository and run `docker build -t tayama . && TAYAMA_IMAGE=tayama docker compose up -d`, or `cargo build --release` with Rust 1.89 or newer, CMake and a C compiler. A small board doesn't have the memory to build it; `scripts/deploy.sh` builds on a PC and sends it over, as explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
 
 Versions are named after the year and month they come out: 26.11.1 is the first release of November 2026.
 
@@ -113,7 +122,7 @@ These are the main ones. `/commands` sends you the full list in a direct message
 | `/seek` | Jump to `1:30`, `90`, or `+15` and `-15` seconds |
 | `/loop`, `/volume`, `/autoplay` | Repeat the track, set the volume (0 to 200%), carry on with related tracks |
 | `/fade` | Fade each track in and out, over 1 to 10 seconds (off by default) |
-| `/playlist` | Save, play and manage playlists for the server, up to 200 tracks each |
+| `/playlist` | Save, play and manage playlists for the server (up to 500 tracks each), or set the playlist import limit with `/playlist limit` |
 | `/join`, `/leave`, `/stay` | Voice. `/stay` keeps the bot in its channel when everyone leaves |
 | `/djrole`, `/djmode` | Limit playback controls to a role. Anyone can still request songs |
 | `/setup`, `/teardown` | The panel channel. Needs Manage Server |
@@ -121,22 +130,23 @@ These are the main ones. `/commands` sends you the full list in a direct message
 ### Good to know
 
 - The bot joins whoever asks for a song, and leaves after fifteen minutes alone unless `/stay` is on.
-- A playlist or album link queues its first 50 tracks.
-- Spotify links work without an API key. Each track is found on YouTube by searching for it, so rare tracks can be missed, and private playlists don't work.
-- Autoplay adds 25 related tracks at a time and won't repeat any of the last 50 played. `/autoplay count:` (up to 50) and `/autoplay window:` (up to 100) change that.
+- A YouTube playlist or album link queues up to 500 tracks by default. `/playlist limit count:` raises or lowers that per server (up to 2,000).
+- Spotify links work without an API key, loading up to 100 tracks (Spotify's public embed limit) and starting playback right away while the rest match in the background. Rare tracks can be missed, and private playlists don't work.
+- Autoplay adds 50 related tracks at a time and won't repeat any of the last 50 played. `/autoplay count:` (up to 50) and `/autoplay window:` (up to 100) change that.
 - Live streams start where the broadcast is now and can't be seeked. They use more CPU than normal tracks.
 - The queue is kept in memory, so a restart clears it. Settings and playlists are saved.
 
 ## Configuration
 
-Everything is set through environment variables, in `.env` when using Docker.
+Everything is set through environment variables, or a `.env` file in the working directory (loaded automatically both in Docker and when running the binary directly).
 
 | Variable | What it does |
 |---|---|
 | `TAYAMA_TOKEN` | The bot token. Required |
 | `ENABLE_TEXT_REQUESTS` | On by default. `false` turns off typed requests and the panel, so the bot doesn't need Message Content |
-| `TAYAMA_DATA_DIR` | Where settings, playlists and uploads are kept. `/data` in Docker, `/opt/tayama/data` otherwise |
+| `TAYAMA_DATA_DIR` | Where settings, playlists and uploads are kept. `/data` in Docker, `./data` otherwise |
 | `RUST_LOG` | How much the log says. `info` by default |
+| `TAYAMA_STATS` | Optional. `true` logs RSS/CPU stats every 5 seconds on Linux |
 
 The data folder holds `settings.json`, `playlists.json`, `visitors.json` (the anonymous visitor ids YouTube gave the bot) and `attachments/`, where uploads wait to be played. Uploads are deleted after six hours, or once they pass 100 MB in total.
 
@@ -149,8 +159,8 @@ tayama is before 1.0 and changes whenever the bot needs something.
 | Platform | State |
 |---|---|
 | Linux aarch64 (Orange Pi 3 LTS, Ubuntu 22.04) | Used every day, in Docker |
-| Linux x86_64 | Builds and passes its tests; not run as a bot |
-| Windows, macOS | Not tried |
+| Linux x86_64 | Built and tested in CI; released as binary and Docker image |
+| macOS (Apple Silicon), Windows (x86_64) | Built in release workflow; lightly tested |
 
 - YouTube changes its private API without warning. When it does, playback or search can break until `src/resolve.rs` or `src/ytmusic.rs` is updated.
 - YouTube sometimes takes the bot's address for a robot and refuses every track. The bot then keeps the queue and tries again after 30 seconds, 2 minutes and 5 minutes; after that, press play or use `/resume`.

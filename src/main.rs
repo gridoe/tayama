@@ -1104,7 +1104,7 @@ async fn playlist_command(
     songbird: &Arc<Songbird>,
 ) -> Result<String, String> {
     let Some((action, options)) = subcommand(command) else {
-        return Err("Usage: /playlist <save|add|play|show|list|delete>".to_owned());
+        return Err("Usage: /playlist <save|add|play|show|list|delete|limit>".to_owned());
     };
     match action {
         "save" => save_playlist(guild_id, &options).await,
@@ -1113,8 +1113,38 @@ async fn playlist_command(
         "show" => show_playlist(guild_id, &options).await,
         "list" => list_playlists(guild_id).await,
         "delete" => delete_playlist(guild_id, &options).await,
+        "limit" => playlist_limit_command(command, guild_id, &options).await,
         other => Err(format!("Unknown playlist action `{other}`.")),
     }
+}
+
+async fn playlist_limit_command(
+    command: &CommandInteraction,
+    guild_id: GuildId,
+    options: &[ResolvedOption<'_>],
+) -> Result<String, String> {
+    let Some(count) = option_integer(options, "count") else {
+        let current = settings::playlist_limit(guild_id).await;
+        return Ok(format!(
+            "Playlist limit is {current} tracks (Spotify links load up to {}).",
+            spotify::MAX_EMBED_TRACKS
+        ));
+    };
+    if !permissions::is_dj_member(
+        command.member.as_deref(),
+        settings::dj_enforced(guild_id).await,
+    ) {
+        return Err("Only the DJ can do that.".to_owned());
+    }
+    let limit = (count.max(1) as usize).min(settings::PLAYLIST_LIMIT_MAX);
+    settings::set_playlist_limit(guild_id, limit)
+        .await
+        .map_err(setting_error)?;
+    Ok(format!(
+        "Playlist limit set to {} (Spotify links load up to {}).",
+        tracks_phrase(limit),
+        spotify::MAX_EMBED_TRACKS
+    ))
 }
 
 fn playlist_name(options: &[ResolvedOption<'_>]) -> Result<String, String> {
@@ -1173,9 +1203,14 @@ async fn add_to_playlist(
 ) -> Result<String, String> {
     let name = playlist_name(options)?;
     let raw = option_string(options, "track").map(|track| track.trim().to_owned());
+    let mut extra_note: Option<String> = None;
     let tracks = match raw.filter(|track| !track.is_empty()) {
         Some(raw) => {
-            let request = actions::resolve_request(&raw).await?;
+            let limit = settings::playlist_limit(guild_id)
+                .await
+                .min(playlists::MAX_SAVED_TRACKS);
+            let request = actions::resolve_request_with_limit(&raw, limit).await?;
+            extra_note = request.note;
             let saved: Vec<SavedTrack> = request
                 .tracks
                 .iter()
@@ -1214,6 +1249,9 @@ async fn add_to_playlist(
     );
     if outcome.dropped > 0 {
         message.push_str(&format!(" · {} left out", tracks_phrase(outcome.dropped)));
+    }
+    if let Some(note) = extra_note {
+        message.push_str(&format!(" ({note})"));
     }
     Ok(message)
 }
@@ -2096,6 +2134,22 @@ fn commands() -> Vec<CreateCommand> {
                     "Delete a saved playlist",
                 )
                 .add_sub_option(playlist_name_option()),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::SubCommand,
+                    "limit",
+                    "Show or set how many tracks a playlist link queues (default 500)",
+                )
+                .add_sub_option(
+                    CreateCommandOption::new(
+                        CommandOptionType::Integer,
+                        "count",
+                        "Maximum tracks per playlist link (1-2000; omit to view)",
+                    )
+                    .min_int_value(1)
+                    .max_int_value(settings::PLAYLIST_LIMIT_MAX as u64),
+                ),
             ),
         CreateCommand::new("pause").description("Pause the current track"),
         CreateCommand::new("resume").description("Resume the current track"),
@@ -2231,8 +2285,70 @@ fn commands() -> Vec<CreateCommand> {
     ]
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Parse a `.env` file into `(key, value)` pairs without pulling in a crate.
+/// Skips blank lines and `#` comments, strips an optional `export ` prefix and
+/// matching single or double quotes around values.
+fn parse_dotenv(contents: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let value = value.trim();
+        let unquoted = if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            &value[1..value.len() - 1]
+        } else {
+            value
+        };
+        pairs.push((key.to_owned(), unquoted.to_owned()));
+    }
+    pairs
+}
+
+/// Load variables from `path` (if present) before any threads are started,
+/// without overwriting variables already set in the process environment.
+fn load_dotenv(path: &Path) {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for (key, value) in parse_dotenv(&contents) {
+        if env::var_os(&key).is_none() {
+            // SAFETY: called once at the top of `main` before the Tokio runtime
+            // spawns any worker threads.
+            unsafe { env::set_var(&key, &value) };
+        }
+    }
+}
+
+fn read_token(raw: Option<String>) -> anyhow::Result<String> {
+    let token = raw.map(|value| value.trim().to_owned()).unwrap_or_default();
+    if token.is_empty() {
+        anyhow::bail!("TAYAMA_TOKEN is required (set it in .env or the environment)");
+    }
+    Ok(token)
+}
+
+fn main() -> anyhow::Result<()> {
+    load_dotenv(Path::new(".env"));
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -2243,8 +2359,7 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
 
-    let token =
-        env::var("TAYAMA_TOKEN").map_err(|_| anyhow::anyhow!("TAYAMA_TOKEN is required"))?;
+    let token = read_token(env::var("TAYAMA_TOKEN").ok())?;
 
     stats::spawn_stats();
     // The queue is in memory, so anything left in the attachment folder is an
@@ -2508,7 +2623,10 @@ mod tests {
             .expect("playlist command must be registered");
         let subs = playlist["options"].as_array().expect("subcommands");
         let names: Vec<&str> = subs.iter().filter_map(|sub| sub["name"].as_str()).collect();
-        assert_eq!(names, ["save", "add", "play", "show", "list", "delete"]);
+        assert_eq!(
+            names,
+            ["save", "add", "play", "show", "list", "delete", "limit"]
+        );
         for sub in subs {
             assert_eq!(sub["type"], 1, "every action must be a subcommand");
         }
@@ -2533,7 +2651,7 @@ mod tests {
             assert!(is_public_result(name, None), "{name}");
         }
         assert!(is_public_result("playlist", Some("play")));
-        for action in ["save", "add", "show", "list", "delete"] {
+        for action in ["save", "add", "show", "list", "delete", "limit"] {
             assert!(
                 !is_public_result("playlist", Some(action)),
                 "playlist {action}"
@@ -2605,5 +2723,40 @@ mod tests {
         assert!(!super::is_transient_startup_error(&serenity::Error::Other(
             "fatal"
         )));
+    }
+
+    #[test]
+    fn dotenv_parses_comments_exports_and_quotes() {
+        let input = "\
+# comment
+   
+TAYAMA_TOKEN=\"abc.123.xyz\"
+export RUST_LOG='debug'
+ENABLE_TEXT_REQUESTS = false
+EMPTY=
+BAD KEY=ignored
+NO_EQUALS
+";
+        let pairs = super::parse_dotenv(input);
+        assert_eq!(
+            pairs,
+            vec![
+                ("TAYAMA_TOKEN".to_owned(), "abc.123.xyz".to_owned()),
+                ("RUST_LOG".to_owned(), "debug".to_owned()),
+                ("ENABLE_TEXT_REQUESTS".to_owned(), "false".to_owned()),
+                ("EMPTY".to_owned(), String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn token_validation_rejects_missing_and_blank_values() {
+        assert!(super::read_token(None).is_err());
+        assert!(super::read_token(Some(String::new())).is_err());
+        assert!(super::read_token(Some("   \t\n ".to_owned())).is_err());
+        assert_eq!(
+            super::read_token(Some("  secret-token \n".to_owned())).unwrap(),
+            "secret-token"
+        );
     }
 }

@@ -1,8 +1,8 @@
 name: Release
 
-# Pushing a version tag, such as 26.11.1, builds the Linux binaries, publishes
-# the Docker image to ghcr.io and makes a GitHub release with the binaries.
-# One job does it all, so nothing is stored as an artifact in between.
+# Pushing a version tag, such as 26.11.1, builds the Linux, macOS and Windows
+# binaries, publishes the multi-arch Docker image to ghcr.io and creates a
+# GitHub release with the archives.
 on:
   push:
     tags:
@@ -17,7 +17,7 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  release:
+  check-tag:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -28,6 +28,12 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
             exit 1
           }
+
+  linux:
+    needs: check-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
@@ -36,17 +42,17 @@ jobs:
       # x86_64 builds in Debian 12, like the Dockerfile: cross's x86_64 image
       # has a compiler too old for libopus's AVX2 code. aarch64 uses cross, as
       # scripts/cross-build.sh does. Both binaries run on Debian 12 and newer.
-      - name: Build for x86_64
+      - name: Build for x86_64 Linux
         run: |
           docker run --rm -v "$PWD":/src -w /src rust:1-bookworm sh -c '
             apt-get update -qq && apt-get install -y -qq cmake >/dev/null &&
-            cargo build --release --target x86_64-unknown-linux-gnu'
+            cargo build --release --locked --target x86_64-unknown-linux-gnu --bin tayama'
           # The container ran as root; give target/ back for the next build.
           sudo chown -R "$(id -u):$(id -g)" target
-      - name: Build for aarch64
-        run: cross build --release --target aarch64-unknown-linux-gnu
+      - name: Build for aarch64 Linux
+        run: cross build --release --locked --target aarch64-unknown-linux-gnu --bin tayama
 
-      - name: Package
+      - name: Package Linux archives and Docker context
         run: |
           mkdir dist context
           for pair in x86_64-unknown-linux-gnu:amd64:x86_64-linux aarch64-unknown-linux-gnu:arm64:aarch64-linux; do
@@ -79,7 +85,63 @@ jobs:
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/tayama-*.tar.gz
+
+  macos:
+    needs: check-tag
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure cmake
+        run: command -v cmake >/dev/null 2>&1 || brew install cmake
+      - name: Build for aarch64 macOS
+        run: cargo build --release --locked --bin tayama
+      - name: Package macOS archive
+        run: |
+          mkdir dist
+          dir=tayama-$GITHUB_REF_NAME-aarch64-macos
+          mkdir "$dir"
+          cp target/release/tayama README.md LICENSE .env.example "$dir/"
+          tar -czf "dist/$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/tayama-*.tar.gz
+
+  windows:
+    needs: check-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build for x86_64 Windows
+        run: cargo build --release --locked --bin tayama
+      - name: Package Windows archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $dir = "tayama-$env:GITHUB_REF_NAME-x86_64-windows"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/tayama.exe, README.md, LICENSE, .env.example $dir/
+          Compress-Archive -Path $dir -DestinationPath "dist/$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/tayama-*.zip
+
+  publish:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/tayama-*.tar.gz
+          files: dist/tayama-*
           generate_release_notes: true

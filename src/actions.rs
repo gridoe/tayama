@@ -13,7 +13,7 @@ use tracing::warn;
 
 use crate::playlists::SavedTrack;
 use crate::queue::{self, Queued, RequestedBy};
-use crate::{panel, resolve, search, spotify};
+use crate::{panel, resolve, search, settings, spotify};
 
 /// What a user sees when something underneath fails: a plain sentence. The
 /// error itself goes to the log, not into the channel.
@@ -114,27 +114,37 @@ pub struct ResolvedRequest {
     pub tracks: Vec<ResolvedSource>,
     /// How many tracks the playlist claims to hold, when YouTube says so.
     pub total: Option<usize>,
-    /// The collection was cut off at [`MAX_PLAYLIST_TRACKS`].
+    /// The collection was cut off at the server's playlist limit (or Spotify's
+    /// 100-track embed cap).
     pub truncated: bool,
     /// Something worth mentioning alongside the confirmation.
     pub note: Option<String>,
 }
 
-/// A pasted playlist link queues its first tracks, not all of them; this keeps
-/// one request from filling the queue with somebody's 4000-song collection.
-pub const MAX_PLAYLIST_TRACKS: usize = 50;
+/// Spotify's public embed page exposes at most 100 tracks.
+const SPOTIFY_CAP_NOTE: &str = "Spotify links load up to 100 tracks";
 
 /// Decide what a `/play` argument means: a playlist, a YouTube link, a direct
-/// audio URL, or a search phrase.
+/// audio URL, or a search phrase. Uses the default playlist limit.
 pub async fn resolve_request(raw: &str) -> Result<ResolvedRequest, String> {
+    resolve_request_with_limit(raw, settings::PLAYLIST_LIMIT_DEFAULT).await
+}
+
+/// Like [`resolve_request`], enforcing `playlist_limit` on pasted playlists.
+pub async fn resolve_request_with_limit(
+    raw: &str,
+    playlist_limit: usize,
+) -> Result<ResolvedRequest, String> {
+    let playlist_limit = playlist_limit.clamp(1, settings::PLAYLIST_LIMIT_MAX);
+
     if let Some((kind, id)) = spotify::parse_link(raw) {
-        return spotify_request(kind, &id).await;
+        return spotify_request(kind, &id, playlist_limit).await;
     }
 
     if let Some(playlist_id) = queue::playlist_id(raw) {
-        match search::playlist(&playlist_id, MAX_PLAYLIST_TRACKS).await {
+        match search::playlist(&playlist_id, playlist_limit).await {
             Ok(playlist) => {
-                if let Some(request) = playlist_request(raw, playlist) {
+                if let Some(request) = playlist_request(raw, playlist, playlist_limit).await {
                     return Ok(request);
                 }
             }
@@ -166,9 +176,26 @@ pub async fn resolve_request(raw: &str) -> Result<ResolvedRequest, String> {
     })
 }
 
-/// Match a Spotify track, album or playlist on YouTube Music.
-async fn spotify_request(kind: spotify::Kind, id: &str) -> Result<ResolvedRequest, String> {
-    let collection = spotify::fetch(kind, id, MAX_PLAYLIST_TRACKS)
+/// Build the note for a Spotify collection (missing tracks and/or the 100-track
+/// embed ceiling).
+fn spotify_note(missing: usize, hit_embed_cap: bool, playlist_limit: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if missing > 0 {
+        parts.push(format!("{missing} not found"));
+    }
+    if hit_embed_cap && playlist_limit >= spotify::MAX_EMBED_TRACKS {
+        parts.push(SPOTIFY_CAP_NOTE.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Match a Spotify track, album or playlist on YouTube Music synchronously.
+async fn spotify_request(
+    kind: spotify::Kind,
+    id: &str,
+    playlist_limit: usize,
+) -> Result<ResolvedRequest, String> {
+    let collection = spotify::fetch(kind, id, playlist_limit)
         .await
         .map_err(|err| format!("That Spotify link couldn't be read: {err}"))?;
     let pairs: Vec<(String, String)> = collection
@@ -176,7 +203,7 @@ async fn spotify_request(kind: spotify::Kind, id: &str) -> Result<ResolvedReques
         .iter()
         .map(|track| (track.title.clone(), track.artist.clone()))
         .collect();
-    let matched = search::match_tracks(&pairs, 3).await;
+    let matched = search::match_tracks(&pairs, 4).await;
 
     let mut tracks = Vec::new();
     let mut missing = 0usize;
@@ -195,41 +222,60 @@ async fn spotify_request(kind: spotify::Kind, id: &str) -> Result<ResolvedReques
     } else {
         format!("Spotify · {}", collection.name)
     };
+    let truncated = collection.truncated_by_limit || collection.hit_embed_cap;
+    let note = spotify_note(missing, collection.hit_embed_cap, playlist_limit);
     Ok(ResolvedRequest {
         label,
         tracks,
         total: None,
-        truncated: false,
-        note: (missing > 0).then(|| format!("{missing} not found")),
+        truncated,
+        note,
     })
 }
 
-fn playlist_request(raw: &str, playlist: search::Playlist) -> Option<ResolvedRequest> {
+async fn playlist_request(
+    raw: &str,
+    playlist: search::Playlist,
+    playlist_limit: usize,
+) -> Option<ResolvedRequest> {
     let mut songs = playlist.songs;
     if songs.is_empty() {
         return None;
     }
 
     // A `watch?v=…&list=…` link means "start here, then continue the list".
-    if let Some(video_id) = queue::youtube_id(raw)
-        && let Some(index) = songs.iter().position(|song| song.video_id == video_id)
-    {
-        songs.rotate_left(index);
+    // If the linked video sits past `playlist_limit`, resolve it directly and
+    // put it at the front so playback still starts on the track the user chose.
+    let mut prepend: Option<ResolvedSource> = None;
+    if let Some(video_id) = queue::youtube_id(raw) {
+        if let Some(index) = songs.iter().position(|song| song.video_id == video_id) {
+            songs.rotate_left(index);
+        } else if let Ok(track) = resolve_video(&video_id).await {
+            if songs.len() >= playlist_limit {
+                songs.pop();
+            }
+            prepend = Some(track);
+        }
     }
 
-    let count = songs.len();
-    let truncated = playlist
-        .total
-        .map_or(count >= MAX_PLAYLIST_TRACKS, |total| total > count);
+    let mut tracks: Vec<ResolvedSource> =
+        Vec::with_capacity(songs.len() + usize::from(prepend.is_some()));
+    if let Some(first) = prepend {
+        tracks.push(first);
+    }
+    tracks.extend(songs.into_iter().map(song_source));
+
+    let count = tracks.len();
+    let truncated = playlist.has_more || playlist.total.is_some_and(|total| total > count);
     let mut label = playlist.title.unwrap_or_else(|| "playlist".to_owned());
     if count == 1 {
         // A one-track playlist is just a track; keep the confirmation familiar.
-        label = songs[0].title.clone();
+        label = tracks[0].title.clone();
     }
 
     Some(ResolvedRequest {
         label,
-        tracks: songs.into_iter().map(song_source).collect(),
+        tracks,
         total: playlist.total,
         truncated,
         note: None,
@@ -381,7 +427,19 @@ async fn queue_request(
     ensure_connected(ctx, songbird, guild_id, by.id).await?;
     queue::clear_stop(guild_id).await;
 
-    let request = resolve_request(raw).await?;
+    let limit = settings::playlist_limit(guild_id).await;
+
+    // For multi-track Spotify collections queued at the end, match the first
+    // track immediately so playback starts right away and match the rest in
+    // the background instead of stalling the channel for 10–20 seconds.
+    if !front
+        && let Some((kind, id)) = spotify::parse_link(raw)
+        && kind != spotify::Kind::Track
+    {
+        return queue_spotify_streaming(songbird, guild_id, by, kind, &id, limit).await;
+    }
+
+    let request = resolve_request_with_limit(raw, limit).await?;
     let count = request.tracks.len();
     let label = request.label.clone();
     let (truncated, total, note) = (request.truncated, request.total, request.note.clone());
@@ -420,6 +478,147 @@ async fn queue_request(
         (n, false) => format!("Added {} · {label}", crate::tracks_phrase(n)),
     };
     if let Some(note) = note {
+        message.push_str(&format!(" ({note})"));
+    }
+    Ok(message)
+}
+
+/// Queue a Spotify album or playlist without stalling on every track: find the
+/// first playable track right away, start playing, and match the rest in small
+/// ordered batches in the background.
+async fn queue_spotify_streaming(
+    songbird: &Arc<Songbird>,
+    guild_id: GuildId,
+    by: RequestedBy,
+    kind: spotify::Kind,
+    id: &str,
+    limit: usize,
+) -> Result<String, String> {
+    let collection = spotify::fetch(kind, id, limit)
+        .await
+        .map_err(|err| format!("That Spotify link couldn't be read: {err}"))?;
+    let total_planned = collection.tracks.len();
+    let label = format!("Spotify · {}", collection.name);
+
+    // Find a first match (trying up to the first 5 tracks in case the opener is
+    // unavailable on YouTube Music) so playback starts right away.
+    let mut first_match: Option<(usize, search::SongHit)> = None;
+    let probe = total_planned.min(5);
+    for (index, track) in collection.tracks.iter().take(probe).enumerate() {
+        let query = format!("{} {}", track.title.trim(), track.artist.trim());
+        let query = query.trim();
+        if query.is_empty() {
+            continue;
+        }
+        if let Ok(hits) = search::search_songs(query, 1).await
+            && let Some(hit) = hits.into_iter().next()
+        {
+            first_match = Some((index, hit));
+            break;
+        }
+    }
+
+    let Some((first_index, first_hit)) = first_match else {
+        // Fall back to matching the rest before giving up.
+        let rest: Vec<(String, String)> = collection
+            .tracks
+            .iter()
+            .skip(probe)
+            .map(|track| (track.title.clone(), track.artist.clone()))
+            .collect();
+        let matched = search::match_tracks(&rest, 4).await;
+        let tracks: Vec<ResolvedSource> = matched.into_iter().flatten().map(song_source).collect();
+        if tracks.is_empty() {
+            return Err("Couldn't find that Spotify link on YouTube Music.".to_owned());
+        }
+        let found = tracks.len();
+        for track in tracks {
+            queue::enqueue(
+                guild_id,
+                Queued::new(
+                    track.source,
+                    track.title,
+                    track.artist,
+                    track.duration,
+                    Some(by.clone()),
+                ),
+            )
+            .await;
+        }
+        queue::ensure_playing(Arc::clone(songbird), guild_id).await;
+        let mut message = format!("Added {} · {label}", crate::tracks_phrase(found));
+        if let Some(note) = spotify_note(total_planned - found, collection.hit_embed_cap, limit) {
+            message.push_str(&format!(" ({note})"));
+        }
+        return Ok(message);
+    };
+
+    let first_source = song_source(first_hit);
+    queue::enqueue(
+        guild_id,
+        Queued::new(
+            first_source.source,
+            first_source.title,
+            first_source.artist,
+            first_source.duration,
+            Some(by.clone()),
+        ),
+    )
+    .await;
+    queue::ensure_playing(Arc::clone(songbird), guild_id).await;
+
+    let remaining: Vec<(String, String)> = collection
+        .tracks
+        .into_iter()
+        .skip(first_index + 1)
+        .map(|track| (track.title, track.artist))
+        .collect();
+
+    if !remaining.is_empty() {
+        let token = queue::current_play_token(guild_id).await;
+        let songbird = Arc::clone(songbird);
+        tokio::spawn(async move {
+            for chunk in remaining.chunks(10) {
+                if !queue::play_token_matches(guild_id, token).await {
+                    return;
+                }
+                let matched = search::match_tracks(chunk, 4).await;
+                if !queue::play_token_matches(guild_id, token).await {
+                    return;
+                }
+                let mut added_any = false;
+                for hit in matched.into_iter().flatten() {
+                    let track = song_source(hit);
+                    queue::enqueue(
+                        guild_id,
+                        Queued::new(
+                            track.source,
+                            track.title,
+                            track.artist,
+                            track.duration,
+                            Some(by.clone()),
+                        ),
+                    )
+                    .await;
+                    added_any = true;
+                }
+                if added_any {
+                    queue::ensure_playing(Arc::clone(&songbird), guild_id).await;
+                    panel::refresh_now(guild_id).await;
+                }
+            }
+        });
+    }
+
+    let truncated = collection.truncated_by_limit || collection.hit_embed_cap;
+    let mut message = if total_planned == 1 {
+        format!("Added to queue · {label}")
+    } else if truncated {
+        format!("Queueing the first {total_planned} tracks · {label}")
+    } else {
+        format!("Queueing {} · {label}", crate::tracks_phrase(total_planned))
+    };
+    if let Some(note) = spotify_note(0, collection.hit_embed_cap, limit) {
         message.push_str(&format!(" ({note})"));
     }
     Ok(message)
@@ -991,6 +1190,26 @@ mod tests {
         assert_eq!(
             seek_target(position, None, "+15").unwrap(),
             Duration::from_secs(45)
+        );
+    }
+
+    #[test]
+    fn spotify_notes_report_missing_tracks_and_embed_cap() {
+        assert_eq!(super::spotify_note(0, false, 500), None);
+        assert_eq!(
+            super::spotify_note(0, true, 500).as_deref(),
+            Some("Spotify links load up to 100 tracks")
+        );
+        // When the server's own limit is tighter than 100, the truncation
+        // message already reflects the server limit, not Spotify's 100 cap.
+        assert_eq!(super::spotify_note(0, true, 50), None);
+        assert_eq!(
+            super::spotify_note(3, true, 500).as_deref(),
+            Some("3 not found · Spotify links load up to 100 tracks")
+        );
+        assert_eq!(
+            super::spotify_note(2, false, 500).as_deref(),
+            Some("2 not found")
         );
     }
 }

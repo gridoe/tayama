@@ -73,7 +73,7 @@ Versions are named year, month and release: 26.11.1 is the first of November 202
 git tag 26.11.1 && git push origin 26.11.1
 ```
 
-`.github/workflows/release.yml` then checks the tag matches `Cargo.toml`, builds the binaries for x86_64 and aarch64 Linux with `cross`, publishes the Docker image for both as `ghcr.io/gridoe/tayama` with the version and `latest` tags, and makes a GitHub release with the binaries and notes made from the commits.
+`.github/workflows/release.yml` then checks the tag matches `Cargo.toml`, builds the binaries for Linux (`x86_64` and `aarch64`), macOS (`aarch64`) and Windows (`x86_64`), publishes the multi-arch Docker image as `ghcr.io/gridoe/tayama` with the version and `latest` tags, and makes a GitHub release with the archives and notes made from the commits.
 
 ## Measuring
 

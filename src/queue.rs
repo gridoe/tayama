@@ -911,6 +911,21 @@ pub async fn bump_play_token(guild_id: GuildId) -> u64 {
     *token
 }
 
+/// Snapshot the guild's current play token.
+pub async fn current_play_token(guild_id: GuildId) -> u64 {
+    let state = state_for(guild_id);
+    *state.play_token.lock().await
+}
+
+/// Whether `token` is still current for `guild_id` and playback has not been
+/// stopped or the guild forgotten.
+pub async fn play_token_matches(guild_id: GuildId, token: u64) -> bool {
+    let Some(state) = QUEUES.get(&guild_id).map(|entry| Arc::clone(&entry)) else {
+        return false;
+    };
+    *state.play_token.lock().await == token && !*state.stop_requested.lock().await
+}
+
 /// The video ids of the `window` most recently played tracks, newest first.
 /// Only YouTube tracks carry one; local files and plain URLs are skipped.
 fn recent_ids(history: &[Queued], window: usize) -> Vec<String> {
