@@ -1,14 +1,15 @@
 # Measurements
 
-Numbers from the Pi Tayama runs on. M1–M3 are the first build, before search,
-the panel and the rest existed; M4 is the dependency and allocation slimming.
+Numbers from the Orange Pi 3 LTS (4× Cortex-A53 @ 1.8 GHz, 1.9 GB RAM,
+Ubuntu 22.04, glibc 2.35) that tayama runs on.
 
-Measurements taken on the Orange Pi 3 LTS (4× Cortex-A53 @1.8 GHz,
-1.9 GB RAM, Ubuntu 22.04, glibc 2.35).
+After dependency and allocation slimming (M4), tayama uses **9–11 MB RSS idle**
+and **~15 MB RSS / ~2.8% of one core while playing** YouTube Music audio with
+**0.46–0.62 s track gaps** — **over 20× less memory at idle** than the
+235 MB Node.js + Lavalink stack it replaced (~220 MB freed).
 
-**Verdict: GO.** A native Rust bot ran 11 minutes of YouTube Music audio on the Pi
-at **~20 MB RSS and ~2.7 % of one core**, with zero errors and 0.3 s track gaps —
-about **12× less memory** than the Node.js + Lavalink stack it would replace.
+M1–M3 below are kept as historical runs from the first prototype before search,
+the panel and M4 slimming existed.
 
 ---
 
@@ -164,8 +165,9 @@ What changed:
 - The heavyweight part of the old stack (Lavalink's 204 MB JVM) is buying YouTube
   extraction, and the VISIONOS endpoint plus a 150-line range proxy covers that case
   for a music bot.
-- The saving is real and large: **~215 MB** freed, which the Pi needs — it was
-  running 545 MB into swap with the old stack.
+- The saving is real and large: **~220 MB** freed at idle (235 MB down to
+  9–11 MB idle / ~15 MB playing), which the Pi needs — it was running 545 MB
+  into swap with the old stack.
 
 ## Historical gaps after M3 (since addressed)
 

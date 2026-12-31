@@ -14,7 +14,23 @@
 
 tayama plays music in your Discord voice channels. You give it a song name or a link, and it plays it, with a control panel you can use from the chat.
 
-I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM, where the old setup used 235 MB doing nothing. tayama is a single Rust program with nothing else to install, and it uses about 15 MB while playing.
+I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 GB of RAM. tayama is a single Rust program, with no Lavalink, Java, Node.js, ffmpeg or yt-dlp to run beside it.
+
+## Performance
+
+Measured on an Orange Pi 3 LTS (Cortex-A53, 2 GB of RAM), playing in one server:
+
+| | Node.js + Lavalink | tayama |
+|---|---|---|
+| Memory, idle | 235 MB | 9–11 MB |
+| Memory, playing | not measured | ~15 MB |
+| CPU, playing | not measured | ~2.8% of one core |
+| Gap between tracks | not measured | 0.3–0.6 s |
+| Processes | 2 (Node.js, Java) | 1 |
+
+That's over 20× less memory at idle. YouTube already serves Opus, which is what Discord plays, so tayama passes audio straight through without decoding it. Changing the volume, fades, live streams and non-Opus files do need decoding and use more CPU.
+
+Docker and the systemd unit set `MALLOC_ARENA_MAX=2`; set it yourself to get close to these numbers with the standalone Linux binary. The full runs are in [docs/RESULTS.md](docs/RESULTS.md).
 
 ## What it does
 
@@ -28,7 +44,7 @@ I wrote it to replace a Node.js bot running on Lavalink, on an Orange Pi with 2 
 > tayama is a personal bot. It is used every day on one Orange Pi 3 LTS in a handful of servers, and hasn't been tried much anywhere else.
 
 > [!IMPORTANT]
-> tayama is an independent, self-hosted project and is not affiliated with or endorsed by Discord, YouTube, or Spotify. It uses YouTube and YouTube Music's unofficial client endpoints and Spotify's public embed page rather than official APIs, which may violate their Terms of Service and can break or be rate-limited at any time. It is intended for personal, non-commercial use in your own servers, at your own risk — you are responsible for complying with applicable laws and service terms.
+> tayama is not affiliated with or endorsed by Discord, YouTube or Spotify. It gets music through YouTube's unofficial client endpoints and Spotify's public embed page, not official APIs. That can break or be rate-limited at any time, and probably goes against their terms of service. It is meant for personal use in your own servers. You run it at your own risk, and following the law and those terms is up to you.
 
 ## Getting started
 
@@ -62,26 +78,43 @@ docker compose up -d
 
 #### Standalone binary (Linux, macOS, Windows)
 
-Each [release](https://github.com/gridoe/tayama/releases) ships ready-to-run archives for Linux (`x86_64`, `aarch64`), macOS (Apple Silicon), and Windows (`x86_64`), with nothing else to install:
+Download the archive for your system from the [latest release](https://github.com/gridoe/tayama/releases/latest) — Linux (`x86_64`, `aarch64`), macOS (Apple Silicon), or Windows (`x86_64`). For example, on x86_64 Linux:
 
 ```sh
-tar -xzf tayama-*.tar.gz && cd tayama-*
+tar -xzf tayama-26.12.3-x86_64-linux.tar.gz
+cd tayama-26.12.3-x86_64-linux
 cp .env.example .env
 # paste your bot token into .env
 ./tayama
 ```
 
-On Windows, extract the `.zip`, copy `.env.example` to `.env`, paste your token, and run `tayama.exe`. tayama loads `.env` automatically and stores its data in `./data` by default.
+On Windows, extract the `.zip`, copy `.env.example` to `.env`, paste your token, and run `tayama.exe`. tayama loads `.env` from its working directory and stores its data in `./data` by default.
 
-#### Development
+- The x86_64 Linux binary needs glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+) and does not run on Alpine (`aarch64` needs glibc 2.18+).
+- The macOS and Windows builds aren't signed, so your system may warn you on first run.
 
-Clone the repository and run `docker build -t tayama . && TAYAMA_IMAGE=tayama docker compose up -d`, or `cargo build --release` with Rust 1.89 or newer, CMake and a C compiler. A small board doesn't have the memory to build it; `scripts/deploy.sh` builds on a PC and sends it over, as explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
+#### From source
 
-Versions are named after the year and month they come out: 26.11.1 is the first release of November 2026.
+With Docker:
+
+```sh
+docker build -t tayama .
+TAYAMA_IMAGE=tayama docker compose up -d
+```
+
+Or with Rust 1.89 or newer, CMake and a C compiler:
+
+```sh
+cargo build --release
+```
+
+A small board doesn't have the memory to build it; `scripts/deploy.sh` builds on a PC and sends it over, as explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#deploying-to-a-small-board).
 
 ### 3. Set up the panel
 
-In your server, run `/setup`. It creates a `#music` channel with the panel pinned in it, or uses a channel you already have with `/setup channel:`. That's all you need to start playing.
+In your server, run `/setup` (needs Manage Server). It creates a `#music` channel with the panel pinned in it. Join a voice channel and type a song name in `#music` to start playing.
+
+`/setup channel:` adopts a channel you already have, but **deletes up to 200 of its existing messages**, so pick an empty one.
 
 ## Using it
 
@@ -122,7 +155,7 @@ These are the main ones. `/commands` sends you the full list in a direct message
 | `/seek` | Jump to `1:30`, `90`, or `+15` and `-15` seconds |
 | `/loop`, `/volume`, `/autoplay` | Repeat the track, set the volume (0 to 200%), carry on with related tracks |
 | `/fade` | Fade each track in and out, over 1 to 10 seconds (off by default) |
-| `/playlist` | Save, play and manage playlists for the server (up to 500 tracks each), or set the playlist import limit with `/playlist limit` |
+| `/playlist` | Save, play and manage playlists for the server (up to 500 tracks each), or set the playlist import limit with `/playlist limit` (changing it needs DJ) |
 | `/join`, `/leave`, `/stay` | Voice. `/stay` keeps the bot in its channel when everyone leaves |
 | `/djrole`, `/djmode` | Limit playback controls to a role. Anyone can still request songs |
 | `/setup`, `/teardown` | The panel channel. Needs Manage Server |
@@ -138,12 +171,12 @@ These are the main ones. `/commands` sends you the full list in a direct message
 
 ## Configuration
 
-Everything is set through environment variables, or a `.env` file in the working directory (loaded automatically both in Docker and when running the binary directly).
+Everything is set through environment variables. Docker Compose reads them from `.env`, and the standalone binary loads a `.env` file from the folder you run it in.
 
 | Variable | What it does |
 |---|---|
 | `TAYAMA_TOKEN` | The bot token. Required |
-| `ENABLE_TEXT_REQUESTS` | On by default. `false` turns off typed requests and the panel, so the bot doesn't need Message Content |
+| `ENABLE_TEXT_REQUESTS` | On by default. `false` turns off typed requests and the panel channel (the floating player still works, and the bot doesn't need Message Content) |
 | `TAYAMA_DATA_DIR` | Where settings, playlists and uploads are kept. `/data` in Docker, `./data` otherwise |
 | `RUST_LOG` | How much the log says. `info` by default |
 | `TAYAMA_STATS` | Optional. `true` logs RSS/CPU stats every 5 seconds on Linux |
@@ -154,7 +187,7 @@ The bot only talks to Discord, to YouTube and YouTube Music, to Spotify when giv
 
 ## Status
 
-tayama is actively maintained and changes whenever the bot needs something.
+Versions are named after the year and month they come out: `26.12.3` is the third release of December 2026.
 
 | Platform | State |
 |---|---|
@@ -168,8 +201,6 @@ tayama is actively maintained and changes whenever the bot needs something.
 - One panel channel per server.
 - While a live stream waits for new audio, the panel and its buttons don't respond. The bot checks after 10 seconds whether the broadcast has ended, and moves on if it has.
 
-[docs/CHECKLIST.md](docs/CHECKLIST.md) is a list of things to try in Discord after a deploy, and [docs/RESULTS.md](docs/RESULTS.md) has the measurements on the Pi.
-
 ## Development
 
 ```sh
@@ -178,7 +209,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) explains how playback and live streams work, what each file does, the probes for checking YouTube and Spotify without Discord, and deploying to a small board.
+[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) explains how playback and live streams work, what each file does, the probes for checking YouTube and Spotify without Discord, and deploying to a small board. [docs/CHECKLIST.md](docs/CHECKLIST.md) is the manual Discord test checklist for releases, and [docs/RESULTS.md](docs/RESULTS.md) has the measurements on the Pi.
 
 It is built on [`serenity`](https://github.com/serenity-rs/serenity) and [`songbird`](https://github.com/serenity-rs/songbird) for Discord and voice, [`symphonia`](https://github.com/pdeljanov/Symphonia) for reading audio, libopus through `opus2`, and `tokio` and `reqwest` with `rustls`. The calls to YouTube and YouTube Music are written by hand, with no yt-dlp, ffmpeg or Lavalink.
 

@@ -83,7 +83,7 @@ These need the Manage Server permission.
 
 | Command | What it does |
 |---|---|
-| `/setup [channel:] [name:]` | Creates a `#music` channel with the pinned panel, or adopts an existing text channel with `channel:`. `name:` names the new channel. Running it again repairs the panel. |
+| `/setup [channel:] [name:]` | Creates a `#music` channel with the pinned panel, or adopts an existing text channel with `channel:` (**deletes up to 200 existing messages** in an adopted channel). `name:` names the new channel. Running it again repairs the panel. |
 | `/teardown [delete_channel:]` | Removes the panel and stops managing the channel. `delete_channel:true` deletes the channel as well. |
 | `/djrole [role:]` | Sets the DJ role and turns DJ mode on. Without `role:` it clears the role and turns DJ mode off. |
 | `/djmode [enabled:]` | Turns DJ mode on or off and keeps the role. Leave the option out to flip it. |

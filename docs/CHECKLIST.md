@@ -252,7 +252,7 @@ panel):
 ## 10. Autoplay
 
 - [ ] Turn autoplay on, queue one short track, and let the queue drain: up to
-      twenty-five related tracks are added and the log says `autoplay queued
+      fifty related tracks are added (default) and the log says `autoplay queued
       related tracks`.
 - [ ] `/autoplay count:10` then draining again adds ten; `/autoplay window:0`
       allows a track to come back.
